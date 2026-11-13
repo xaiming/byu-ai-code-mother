@@ -1,0 +1,20 @@
+spring:
+  application:
+    name: byu-ai-code-mother-backend
+server:
+  port: 8123
+  servlet:
+    context-path: /api
+
+# springdoc-openapi????
+#http://localhost:8123/api/doc.html#/home
+springdoc:
+  group-configs:
+    - group: 'default'
+      paths-to-match: '/**'
+      packages-to-scan: com.xmz.byuaicodemother.controller
+# knife4j???????????????
+knife4j:
+  enable: true
+  setting:
+    language: zh_cn
