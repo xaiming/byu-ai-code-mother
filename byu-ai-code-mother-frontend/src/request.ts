@@ -1,5 +1,32 @@
 import axios from 'axios'
-import { message } from 'ant-design-vue'
+import { PermissionError, permissionKind } from '@/access/permissionError'
+
+let permissionHandler: ((error: PermissionError) => void) | undefined
+
+export function setPermissionErrorHandler(handler: (error: PermissionError) => void) {
+  permissionHandler = handler
+}
+
+function handlePermission(status: number | undefined, data: unknown, url?: string) {
+  const body =
+    data && typeof data === 'object' ? (data as { code?: number; message?: string }) : undefined
+  const kind = permissionKind(status, body?.code)
+  if (!kind) return
+  const error = new PermissionError(
+    kind,
+    body?.message || (kind === 'unauthenticated' ? '登录已失效，请重新登录' : '没有权限执行此操作'),
+  )
+  // 登录状态探测和认证表单自行处理失败，不触发全局跳转。
+  const path = url?.split('?')[0]?.replace(/\/$/, '')
+  if (
+    !['/user/get/login', '/user/login', '/user/register'].some((endpoint) =>
+      path?.endsWith(endpoint),
+    )
+  ) {
+    permissionHandler?.(error)
+  }
+  throw error
+}
 
 const myAxios = axios.create({
   baseURL: 'http://localhost:8123/api',
@@ -14,17 +41,14 @@ myAxios.interceptors.request.use(
 
 myAxios.interceptors.response.use(
   (response) => {
-    const isLoginUserRequest = response.config.url?.includes('user/get/login')
-    const isLoginPage = window.location.pathname === '/user/login'
-
-    if (response.data?.code === 40100 && !isLoginUserRequest && !isLoginPage) {
-      message.warning('请先登录')
-      window.location.href = `/user/login?redirect=${encodeURIComponent(window.location.href)}`
-    }
-
+    handlePermission(response.status, response.data, response.config.url)
     return response
   },
-  (error) => Promise.reject(error),
+  (error: unknown) => {
+    if (axios.isAxiosError(error))
+      handlePermission(error.response?.status, error.response?.data, error.config?.url)
+    return Promise.reject(error)
+  },
 )
 
 export default myAxios

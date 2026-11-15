@@ -4,4 +4,7 @@ export interface NavigationItem {
 }
 
 // path 对应 router 中配置的路由地址。
-export const navigationItems: NavigationItem[] = [{ label: '首页', path: '/' }]
+export const navigationItems: NavigationItem[] = [
+  { label: '首页', path: '/' },
+  { label: '用户管理', path: '/admin/userManage' },
+]
