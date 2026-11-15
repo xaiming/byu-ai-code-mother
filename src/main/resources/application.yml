@@ -1,4 +1,6 @@
 spring:
+  profiles:
+    active: local
   application:
     name: byu-ai-code-mother-backend
   # DataSource Config
@@ -11,6 +13,7 @@ server:
   port: 8123
   servlet:
     context-path: /api
+
 
 # springdoc-openapi????
 #http://localhost:8123/api/doc.html#/home

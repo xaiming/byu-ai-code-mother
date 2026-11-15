@@ -54,6 +54,31 @@
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-aspectj</artifactId>
         </dependency>
+        <!-- OpenAI 兼容模型：接入 DeepSeek -->
+        <dependency>
+            <groupId>dev.langchain4j</groupId>
+            <artifactId>langchain4j-open-ai-spring-boot4-starter</artifactId>
+            <version>1.23.0-beta33</version>
+        </dependency>
+        <dependency>
+            <groupId>dev.langchain4j</groupId>
+            <artifactId>langchain4j-reactor</artifactId>
+            <version>1.23.0-beta33</version>
+        </dependency>
+        <!-- AI Services：支持 @AiService、RAG、Tools -->
+        <dependency>
+            <groupId>dev.langchain4j</groupId>
+            <artifactId>langchain4j-spring-boot4-starter</artifactId>
+            <version>1.23.0-beta33</version>
+        </dependency>
+
+        <!-- LangChain4j 核心模块 -->
+        <dependency>
+            <groupId>dev.langchain4j</groupId>
+            <artifactId>langchain4j</artifactId>
+            <version>1.23.0</version>
+        </dependency>
+
         <!-- Knife4j：Spring Boot 4 适配版本 -->
         <dependency>
             <groupId>com.baizhukui</groupId>

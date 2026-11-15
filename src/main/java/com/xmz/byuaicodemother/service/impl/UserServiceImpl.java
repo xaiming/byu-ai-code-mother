@@ -151,11 +151,16 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User>  implements U
         Object attribute = request.getSession().getAttribute(UserConstant.USER_LOGIN_STATE);
         User currentUser = (User) attribute;
         if(currentUser==null||currentUser.getId()==null){
-            throw new BusinessException(PARAMS_ERROR, "用户未登录");
+            throw new BusinessException(ErrorCode.NOT_LOGIN_ERROR, "用户未登录");
         }
-
-
-        return currentUser;
+        // Session 只用于确认登录身份，资料和角色以数据库中的最新记录为准。
+        User latestUser = this.getById(currentUser.getId());
+        if (latestUser == null || Integer.valueOf(1).equals(latestUser.getIsDelete())) {
+            request.getSession().removeAttribute(UserConstant.USER_LOGIN_STATE);
+            throw new BusinessException(ErrorCode.NOT_LOGIN_ERROR, "登录已失效，请重新登录");
+        }
+        request.getSession().setAttribute(UserConstant.USER_LOGIN_STATE, latestUser);
+        return latestUser;
 
     }
     /**

@@ -80,7 +80,7 @@ public class UserController {
         ThrowUtils.throwIf(userAddRequest == null, ErrorCode.PARAMS_ERROR);
         User user =new User();
         BeanUtil.copyProperties(userAddRequest, user);
-        final String DEFAULT_PASSWORD = "123456";
+        final String DEFAULT_PASSWORD = "12345678";
         user.setUserPassword(userService.getEncryptPassword(DEFAULT_PASSWORD));
         boolean result = userService.save(user);
         ThrowUtils.throwIf(!result, ErrorCode.SYSTEM_ERROR, "用户创建失败");
