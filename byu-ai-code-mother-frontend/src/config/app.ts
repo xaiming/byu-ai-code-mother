@@ -1,0 +1,28 @@
+// 普通请求、流式请求和静态预览共用后端地址。
+// 本地页面与 API 使用相同主机，避免 localhost / 127.0.0.1 混用使会话 Cookie 无法发送。
+const localApiHost = window.location.hostname === '127.0.0.1' ? '127.0.0.1' : 'localhost'
+export const API_BASE_URL = (
+  import.meta.env.VITE_API_BASE_URL || `http://${localApiHost}:8123/api`
+).replace(/\/$/, '')
+
+export const FEATURED_PRIORITY = 99
+export const USER_PAGE_SIZES = [6, 12, 20]
+export const CODE_GEN_OPTIONS = [
+  { label: '多文件网站', value: 'multi_file' },
+  { label: '单文件 HTML', value: 'html' },
+]
+
+export function getPreviewUrl(app: API.AppVO) {
+  if (!app.id || !app.codeGenType) return ''
+  return `${API_BASE_URL}/static/${encodeURIComponent(app.codeGenType)}_${encodeURIComponent(app.id)}/`
+}
+
+export function httpUrl(value?: string) {
+  if (!value) return ''
+  try {
+    const url = new URL(value, window.location.origin)
+    return ['http:', 'https:'].includes(url.protocol) ? url.href : ''
+  } catch {
+    return ''
+  }
+}

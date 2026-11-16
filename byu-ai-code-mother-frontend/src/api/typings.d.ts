@@ -1,4 +1,111 @@
 declare namespace API {
+  type App = {
+    id?: string
+    appName?: string
+    cover?: string
+    initPrompt?: string
+    codeGenType?: string
+    deployKey?: string
+    deployedTime?: string
+    priority?: number
+    userId?: string
+    editTime?: string
+    createTime?: string
+    updateTime?: string
+    isDelete?: number
+  }
+
+  type AppAddRequest = {
+    initPrompt?: string
+  }
+
+  type AppAdminUpdateRequest = {
+    id?: string
+    appName?: string
+    cover?: string
+    priority?: number
+  }
+
+  type AppControllerChatToGenCodeParams = {
+    appId?: string
+    message?: string
+  }
+
+  type AppControllerGetAppByIdParams = {
+    id: string
+  }
+
+  type AppControllerGetAppVOByIdParams = {
+    id: string
+  }
+
+  type AppDeployRequest = {
+    appId?: string
+  }
+
+  type AppDeployVO = {
+    appId?: string
+    deployKey?: string
+    deployUrl?: string
+    deployedTime?: string
+  }
+
+  type AppQueryRequest = {
+    pageNum?: number
+    pageSize?: number
+    sortField?: string
+    sortOrder?: string
+    id?: string
+    appName?: string
+    cover?: string
+    initPrompt?: string
+    codeGenType?: string
+    deployKey?: string
+    priority?: number
+    userId?: string
+    isDelete?: number
+  }
+
+  type AppUpdateRequest = {
+    id?: string
+    appName?: string
+  }
+
+  type AppVO = {
+    id?: string
+    appName?: string
+    cover?: string
+    initPrompt?: string
+    codeGenType?: string
+    deployKey?: string
+    deployUrl?: string
+    deployedTime?: string
+    priority?: number
+    userId?: string
+    editTime?: string
+    createTime?: string
+    updateTime?: string
+    user?: UserVO
+  }
+
+  type BaseResponseApp = {
+    code?: number
+    data?: App
+    message?: string
+  }
+
+  type BaseResponseAppDeployVO = {
+    code?: number
+    data?: AppDeployVO
+    message?: string
+  }
+
+  type BaseResponseAppVO = {
+    code?: number
+    data?: AppVO
+    message?: string
+  }
+
   type BaseResponseBoolean = {
     code?: number
     data?: boolean
@@ -14,6 +121,18 @@ declare namespace API {
   type BaseResponseLong = {
     code?: number
     data?: string
+    message?: string
+  }
+
+  type BaseResponsePageApp = {
+    code?: number
+    data?: PageApp
+    message?: string
+  }
+
+  type BaseResponsePageAppVO = {
+    code?: number
+    data?: PageAppVO
     message?: string
   }
 
@@ -50,6 +169,24 @@ declare namespace API {
     updateTime?: string
   }
 
+  type PageApp = {
+    records?: App[]
+    pageNumber?: string
+    pageSize?: string
+    totalPage?: string
+    totalRow?: string
+    optimizeCountQuery?: boolean
+  }
+
+  type PageAppVO = {
+    records?: AppVO[]
+    pageNumber?: string
+    pageSize?: string
+    totalPage?: string
+    totalRow?: string
+    optimizeCountQuery?: boolean
+  }
+
   type PageUserVO = {
     records?: UserVO[]
     pageNumber?: string
@@ -58,6 +195,8 @@ declare namespace API {
     totalRow?: string
     optimizeCountQuery?: boolean
   }
+
+  type ServerSentEventMapStringObject = Record<string, any>
 
   type User = {
     id?: string

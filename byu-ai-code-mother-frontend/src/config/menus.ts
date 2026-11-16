@@ -7,4 +7,5 @@ export interface NavigationItem {
 export const navigationItems: NavigationItem[] = [
   { label: '首页', path: '/' },
   { label: '用户管理', path: '/admin/userManage' },
+  { label: '应用管理', path: '/admin/appManage' },
 ]

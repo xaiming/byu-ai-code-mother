@@ -1,5 +1,6 @@
 import axios from 'axios'
 import { PermissionError, permissionKind } from '@/access/permissionError'
+import { API_BASE_URL } from '@/config/app'
 
 let permissionHandler: ((error: PermissionError) => void) | undefined
 
@@ -7,7 +8,7 @@ export function setPermissionErrorHandler(handler: (error: PermissionError) => v
   permissionHandler = handler
 }
 
-function handlePermission(status: number | undefined, data: unknown, url?: string) {
+export function handlePermission(status: number | undefined, data: unknown, url?: string) {
   const body =
     data && typeof data === 'object' ? (data as { code?: number; message?: string }) : undefined
   const kind = permissionKind(status, body?.code)
@@ -29,7 +30,7 @@ function handlePermission(status: number | undefined, data: unknown, url?: strin
 }
 
 const myAxios = axios.create({
-  baseURL: 'http://localhost:8123/api',
+  baseURL: API_BASE_URL,
   timeout: 60000,
   withCredentials: true,
 })

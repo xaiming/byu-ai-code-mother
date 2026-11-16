@@ -107,6 +107,22 @@ source.addEventListener('error', event => {
 其中 `appendCode`、`showError` 由前端页面实现。浏览器传入的 `appId` 应保留为字符串，
 避免雪花 id 在 JavaScript 数字中丢失精度。
 
+## 生成网站预览
+
+`StaticResourceController` 提供无需登录的 GET / HEAD 预览资源入口，服务端 context-path 为 `/api` 时：
+
+```text
+/api/static/{codeGenType}_{appId}/           -> tmp/code_output/{codeGenType}_{appId}/index.html
+/api/static/{codeGenType}_{appId}/style.css  -> 同目录 style.css
+/api/static/{codeGenType}_{appId}/script.js  -> 同目录 script.js
+```
+
+目录尾部的斜杠、显式 `index.html` 和不带斜杠的目录地址均支持；前端和相对资源引用应使用带尾部斜杠的地址。只支持生成器使用的 `html_应用ID`、`multi_file_应用ID` 目录，不存在的文件返回真实 HTTP 404，不包装成成功业务响应。
+
+所有文本资源按正确的 MIME 类型和 UTF-8 返回；文件使用 `Cache-Control: no-store`，后续生成时重新读取 HTML、CSS 和 JS。图片等二进制资源原样返回，不提供目录列表，拒绝路径跳转、隐藏文件以及跨出当前应用目录的符号链接。
+
+静态资源单独允许无凭据跨域 GET / HEAD，以支持前端预览探测和沙箱内模块脚本的 `Origin: null` 请求；其余平台接口仍采用原有 CORS 白名单。前端读取预览使用 `credentials: 'omit'`。响应包含 CSP `sandbox`，允许网站脚本和表单运行，但不赋予预览网页平台 API 的同源访问权限；新窗口预览也适用。
+
 ## 验证
 
 本地部署、Nginx 配置及完整联调方法见 [本地部署说明](local-deployment.md)。
@@ -120,7 +136,8 @@ Controller 负责接收 HTTP 参数、获取当前登录用户、调用业务方
 并验证绕过 Controller 直接调用 Service 时仍执行权限、名称和列表范围校验，
 以及生成接口的 SSE 编码、初始化提示词、错误事件和并发占用释放。
 `AiCodeGeneratorFacadeAppTests` 使用模拟模型响应，验证按应用 id 保存、目录复用、上下文隔离和失败时保留原文件。
+`StaticResourceControllerTests` 使用临时目录和真实 MVC/CORS 配置，覆盖目录首页、单文件模式、CSS/JS/图片、HEAD、UTF-8、缓存刷新、无凭据跨域、缺失资源和路径边界。
 
 ```powershell
-.\mvnw.cmd -Dtest=AppControllerTests,AiCodeGeneratorFacadeAppTests,UserServiceLoginStateTests,CodeParserTest,MultiFileStreamSaveTest test
+.\mvnw.cmd -Dtest=AppControllerTests,StaticResourceControllerTests,AiCodeGeneratorFacadeAppTests,UserServiceLoginStateTests,CodeParserTest,MultiFileStreamSaveTest test
 ```

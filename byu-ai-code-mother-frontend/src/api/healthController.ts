@@ -2,7 +2,10 @@
 /* eslint-disable */
 import request from '@/request'
 
-/** 健康检查 GET /health/ */
+/** 此处后端没有提供注释 GET /health/ */
 export async function healthControllerHealth(options?: { [key: string]: any }) {
-  return request<string>('/health/', { method: 'GET', ...(options || {}) })
+  return request<string>('/health/', {
+    method: 'GET',
+    ...(options || {}),
+  })
 }
