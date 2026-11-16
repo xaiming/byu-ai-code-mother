@@ -1,18 +1,36 @@
 package com.xmz.byuaicodemother.controller;
 
 import com.mybatisflex.core.paginate.Page;
-import org.springframework.web.bind.annotation.DeleteMapping;
+import com.xmz.byuaicodemother.annotation.AuthCheck;
+import com.xmz.byuaicodemother.common.BaseResponse;
+import com.xmz.byuaicodemother.common.DeleteRequest;
+import com.xmz.byuaicodemother.common.ResultUtils;
+import com.xmz.byuaicodemother.constant.UserConstant;
+import com.xmz.byuaicodemother.exception.BusinessException;
+import com.xmz.byuaicodemother.exception.ErrorCode;
+import com.xmz.byuaicodemother.exception.ThrowUtils;
+import com.xmz.byuaicodemother.model.dto.app.AppAddRequest;
+import com.xmz.byuaicodemother.model.dto.app.AppAdminUpdateRequest;
+import com.xmz.byuaicodemother.model.dto.app.AppQueryRequest;
+import com.xmz.byuaicodemother.model.dto.app.AppUpdateRequest;
+import com.xmz.byuaicodemother.model.entity.App;
+import com.xmz.byuaicodemother.model.entity.User;
+import com.xmz.byuaicodemother.model.vo.AppVO;
+import com.xmz.byuaicodemother.service.AppService;
+import com.xmz.byuaicodemother.service.UserService;
+import jakarta.annotation.Resource;
+import jakarta.servlet.http.HttpServletRequest;
+import org.springframework.http.MediaType;
+import org.springframework.http.codec.ServerSentEvent;
 import org.springframework.web.bind.annotation.GetMapping;
-import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
-import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
-import org.springframework.beans.factory.annotation.Autowired;
-import com.xmz.byuaicodemother.model.entity.App;
-import com.xmz.byuaicodemother.service.AppService;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
-import java.util.List;
+import reactor.core.publisher.Flux;
+
+import java.util.Map;
 
 /**
  * 应用 控制层。
@@ -24,72 +42,137 @@ import java.util.List;
 @RequestMapping("/app")
 public class AppController {
 
-    @Autowired
+    @Resource
     private AppService appService;
 
+    @Resource
+    private UserService userService;
+
     /**
-     * 保存应用。
-     *
-     * @param app 应用
-     * @return {@code true} 保存成功，{@code false} 保存失败
+     * 创建应用。
      */
-    @PostMapping("save")
-    public boolean save(@RequestBody App app) {
-        return appService.save(app);
+    @PostMapping("/add")
+    public BaseResponse<Long> addApp(@RequestBody AppAddRequest appAddRequest, HttpServletRequest request) {
+        ThrowUtils.throwIf(appAddRequest == null, ErrorCode.PARAMS_ERROR);
+        User loginUser = userService.getLoginUser(request);
+        return ResultUtils.success(appService.addApp(appAddRequest, loginUser));
     }
 
     /**
-     * 根据主键删除应用。
-     *
-     * @param id 主键
-     * @return {@code true} 删除成功，{@code false} 删除失败
+     * 与应用对话并生成代码，SSE 分片采用 JSON 编码以保留空格、换行和引号。
      */
-    @DeleteMapping("remove/{id}")
-    public boolean remove(@PathVariable Long id) {
-        return appService.removeById(id);
+    @GetMapping(value = "/chat/gen/code", produces = MediaType.TEXT_EVENT_STREAM_VALUE + ";charset=UTF-8")
+    public Flux<ServerSentEvent<Map<String, Object>>> chatToGenCode(@RequestParam(required = false) Long appId,
+                                                                   @RequestParam(required = false) String message,
+                                                                   HttpServletRequest request) {
+        return Flux.defer(() -> {
+                    User loginUser = userService.getLoginUser(request);
+                    return appService.chatToGenCode(appId, message, loginUser);
+                })
+                .map(chunk -> ServerSentEvent.<Map<String, Object>>builder()
+                        .data(Map.of("d", chunk)).build())
+                // 保存完成后才发送 done，生成或保存出错时发送 error。
+                .concatWith(Flux.just(ServerSentEvent.<Map<String, Object>>builder().event("done").data(Map.of()).build()))
+                .onErrorResume(error -> {
+                    int code = error instanceof BusinessException businessException
+                            ? businessException.getCode() : ErrorCode.SYSTEM_ERROR.getCode();
+                    String errorMessage = error instanceof BusinessException
+                            ? error.getMessage() : "应用生成失败，请稍后重试";
+                    return Flux.just(ServerSentEvent.<Map<String, Object>>builder().event("error")
+                            .data(Map.of("code", code, "message", errorMessage)).build());
+                });
     }
 
     /**
-     * 根据主键更新应用。
-     *
-     * @param app 应用
-     * @return {@code true} 更新成功，{@code false} 更新失败
+     * 修改自己的应用，目前仅支持应用名称。
      */
-    @PutMapping("update")
-    public boolean update(@RequestBody App app) {
-        return appService.updateById(app);
+    @PostMapping("/update")
+    public BaseResponse<Boolean> updateApp(@RequestBody AppUpdateRequest appUpdateRequest,
+                                          HttpServletRequest request) {
+        User loginUser = userService.getLoginUser(request);
+        return ResultUtils.success(appService.updateApp(appUpdateRequest, loginUser));
     }
 
     /**
-     * 查询所有应用。
-     *
-     * @return 所有数据
+     * 删除自己的应用。
      */
-    @GetMapping("list")
-    public List<App> list() {
-        return appService.list();
+    @PostMapping("/delete")
+    public BaseResponse<Boolean> deleteApp(@RequestBody DeleteRequest deleteRequest, HttpServletRequest request) {
+        ThrowUtils.throwIf(deleteRequest == null, ErrorCode.PARAMS_ERROR);
+        User loginUser = userService.getLoginUser(request);
+        return ResultUtils.success(appService.deleteApp(deleteRequest.getId(), loginUser));
     }
 
     /**
-     * 根据主键获取应用。
-     *
-     * @param id 应用主键
-     * @return 应用详情
+     * 根据 id 获取应用详情。
      */
-    @GetMapping("getInfo/{id}")
-    public App getInfo(@PathVariable Long id) {
-        return appService.getById(id);
+    @PostMapping("/get/vo")
+    public BaseResponse<AppVO> getAppVOById(@RequestParam Long id, HttpServletRequest request) {
+        userService.getLoginUser(request);
+        return ResultUtils.success(appService.getAppVOById(id));
     }
 
     /**
-     * 分页查询应用。
-     *
-     * @param page 分页对象
-     * @return 分页对象
+     * 分页查询自己的应用，仅接收名称、分页和排序条件。
      */
-    @GetMapping("page")
-    public Page<App> page(Page<App> page) {
-        return appService.page(page);
+    @PostMapping("/my/list/page/vo")
+    public BaseResponse<Page<AppVO>> listMyAppVOByPage(@RequestBody AppQueryRequest appQueryRequest,
+                                                    HttpServletRequest request) {
+        User loginUser = userService.getLoginUser(request);
+        return ResultUtils.success(appService.listMyAppVOByPage(appQueryRequest, loginUser));
     }
 
+    /**
+     * 分页查询精选应用。
+     */
+    @PostMapping("/good/list/page/vo")
+    public BaseResponse<Page<AppVO>> listGoodAppVOByPage(@RequestBody AppQueryRequest appQueryRequest,
+                                                      HttpServletRequest request) {
+        userService.getLoginUser(request);
+        return ResultUtils.success(appService.listGoodAppVOByPage(appQueryRequest));
+    }
+
+    /**
+     * 管理员删除任意应用。
+     */
+    @PostMapping("/admin/delete")
+    @AuthCheck(mustRole = UserConstant.ADMIN_ROLE)
+    public BaseResponse<Boolean> deleteAppByAdmin(@RequestBody DeleteRequest deleteRequest,
+                                                 HttpServletRequest request) {
+        ThrowUtils.throwIf(deleteRequest == null, ErrorCode.PARAMS_ERROR);
+        User loginUser = userService.getLoginUser(request);
+        return ResultUtils.success(appService.deleteAppByAdmin(deleteRequest.getId(), loginUser));
+    }
+
+    /**
+     * 管理员修改应用名称、封面、优先级。
+     */
+    @PostMapping("/admin/update")
+    @AuthCheck(mustRole = UserConstant.ADMIN_ROLE)
+    public BaseResponse<Boolean> updateAppByAdmin(@RequestBody AppAdminUpdateRequest appAdminUpdateRequest,
+                                                 HttpServletRequest request) {
+        User loginUser = userService.getLoginUser(request);
+        return ResultUtils.success(appService.updateAppByAdmin(appAdminUpdateRequest, loginUser));
+    }
+
+    /**
+     * 管理员分页查询，支持所有非时间字段，每页数量不限。
+     */
+    @PostMapping("/admin/list/page")
+    @AuthCheck(mustRole = UserConstant.ADMIN_ROLE)
+    public BaseResponse<Page<App>> listAppByPage(@RequestBody AppQueryRequest appQueryRequest,
+                                               HttpServletRequest request) {
+        User loginUser = userService.getLoginUser(request);
+        return ResultUtils.success(appService.listAppByPage(appQueryRequest, loginUser));
+    }
+
+    /**
+     * 管理员根据 id 获取完整应用详情。
+     */
+    @PostMapping("/admin/get")
+    @AuthCheck(mustRole = UserConstant.ADMIN_ROLE)
+    public BaseResponse<App> getAppById(@RequestParam Long id, HttpServletRequest request) {
+        User loginUser = userService.getLoginUser(request);
+        return ResultUtils.success(appService.getAppById(id, loginUser));
+    }
 }

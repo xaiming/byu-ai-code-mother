@@ -31,9 +31,9 @@ public class MultiFileCodeFileSaverTemplate extends CodeFileSaverTemplate<MultiF
     @Override
     protected void validateInput(MultiFileCodeResult result) {
         super.validateInput(result);
-        // 至少要有 HTML 代码，CSS 和 JS 可以为空
-        if (StrUtil.isBlank(result.getHtmlCode())) {
-            throw new BusinessException(ErrorCode.SYSTEM_ERROR, "HTML代码内容不能为空");
+        // 写入前验证所有文件，避免不完整的结果覆盖已有应用。
+        if (StrUtil.hasBlank(result.getHtmlCode(), result.getCssCode(), result.getJsCode())) {
+            throw new BusinessException(ErrorCode.OPERATION_ERROR, "多文件代码不完整，HTML、CSS和JavaScript均不能为空");
         }
     }
 }

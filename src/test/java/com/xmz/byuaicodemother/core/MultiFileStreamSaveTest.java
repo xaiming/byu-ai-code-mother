@@ -1,5 +1,6 @@
 package com.xmz.byuaicodemother.core;
 
+import cn.hutool.core.util.IdUtil;
 import com.xmz.byuaicodemother.ai.AiCodeGeneratorService;
 import com.xmz.byuaicodemother.ai.model.MultiFileCodeResult;
 import com.xmz.byuaicodemother.exception.BusinessException;
@@ -48,6 +49,7 @@ class MultiFileStreamSaveTest {
 
     /** missing 的第1位代表缺CSS，第2位代表缺JS；补全响应中的多余文件不能覆盖已有内容。 */
     private void assertThreeFilesSaved(int missing) throws Exception {
+        long appId = IdUtil.getSnowflakeNextId();
         String html = "<html>" + UUID.randomUUID() + "</html>";
         String originalCss = "body { color: pink; }";
         String originalJs = "console.log('草莓页面加载完成');";
@@ -72,7 +74,7 @@ class MultiFileStreamSaveTest {
         Set<Path> before = directories();
         Path created = null;
         try {
-            List<String> received = facade.generateAndSaveCodeStream("测试页面", CodeGenTypeEnum.MULTI_FILE)
+            List<String> received = facade.generateAndSaveCodeStream("测试页面", CodeGenTypeEnum.MULTI_FILE, appId)
                     .collectList().block(Duration.ofSeconds(15));
             assertNotNull(received);
             assertEquals(content, String.join("", received));
@@ -87,6 +89,7 @@ class MultiFileStreamSaveTest {
                 }
             }
             assertNotNull(created, "流结束时应已保存输出目录");
+            assertEquals(ROOT.resolve("multi_file_" + appId), created);
             assertEquals(css, Files.readString(created.resolve("style.css")));
             assertEquals(javascript, Files.readString(created.resolve("script.js")));
             verify(service).generateMultiFileCodeStream("测试页面");
@@ -109,7 +112,7 @@ class MultiFileStreamSaveTest {
         AiCodeGeneratorFacade facade = new AiCodeGeneratorFacade();
         ReflectionTestUtils.setField(facade, "aiCodeGeneratorService", service);
         BusinessException exception = assertThrows(BusinessException.class,
-                () -> facade.generateAndSaveCodeStream("测试页面", CodeGenTypeEnum.MULTI_FILE)
+                () -> facade.generateAndSaveCodeStream("测试页面", CodeGenTypeEnum.MULTI_FILE, IdUtil.getSnowflakeNextId())
                         .collectList().block(Duration.ofSeconds(15)));
         assertTrue(exception.getMessage().contains("CSS"));
         verify(service, times(2)).generateMultiFileCodeStream(anyString());
@@ -124,7 +127,7 @@ class MultiFileStreamSaveTest {
         AiCodeGeneratorFacade facade = new AiCodeGeneratorFacade();
         ReflectionTestUtils.setField(facade, "aiCodeGeneratorService", service);
         assertSame(failure, assertThrows(RuntimeException.class, () ->
-                facade.generateAndSaveCodeStream("测试页面", CodeGenTypeEnum.MULTI_FILE)
+                facade.generateAndSaveCodeStream("测试页面", CodeGenTypeEnum.MULTI_FILE, IdUtil.getSnowflakeNextId())
                         .collectList().block(Duration.ofSeconds(15))));
         verify(service, times(2)).generateMultiFileCodeStream(anyString());
     }
@@ -136,7 +139,7 @@ class MultiFileStreamSaveTest {
         AiCodeGeneratorFacade facade = new AiCodeGeneratorFacade();
         ReflectionTestUtils.setField(facade, "aiCodeGeneratorService", service);
         assertThrows(BusinessException.class, () ->
-                facade.generateAndSaveCodeStream("测试页面", CodeGenTypeEnum.MULTI_FILE)
+                facade.generateAndSaveCodeStream("测试页面", CodeGenTypeEnum.MULTI_FILE, IdUtil.getSnowflakeNextId())
                         .collectList().block(Duration.ofSeconds(15)));
         verify(service).generateMultiFileCodeStream(anyString());
     }

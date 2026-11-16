@@ -104,7 +104,7 @@ public class App implements Serializable {
     /**
      * 是否删除
      */
-    @Column("isDelete")
+    @Column(value = "isDelete", isLogicDelete = true)
     private Integer isDelete;
 
 }
