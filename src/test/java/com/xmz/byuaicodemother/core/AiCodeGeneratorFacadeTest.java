@@ -30,19 +30,23 @@ class AiCodeGeneratorFacadeTest {
     @Test
     void generate4() throws  Exception{
         Flux<String> result = aiCodeGeneratorFacade.
-                generateAndSaveCodeStream("生成一个奥特曼主题个人展示页面，必须包含html css js 三个文件", CodeGenTypeEnum.MULTI_FILE);
+                generateAndSaveCodeStream("帮我写一个登录页面代码不超过20行", CodeGenTypeEnum.MULTI_FILE);
         List<String> block = result.collectList().block();
         Assertions.assertNotNull(block);
-               String codeblock = String.join("\n",block);
+               String codeblock = String.join("",block);
                Assertions.assertNotNull(codeblock);
+        System.out.println(codeblock);
     }
     @Test
     void generate5() throws  Exception{
 
-        Flux<String> result = aiCodeGeneratorFacade.generateAndSaveCodeStream("生成一个香蕉主题个人展示页面，要有图片悬浮功能页面切换，滚动轮播功能", CodeGenTypeEnum.MULTI_FILE);
+        Flux<String> result = aiCodeGeneratorFacade.generateAndSaveCodeStream("生成一个橘子主题个人展示页面，要有图片悬浮功能页面切换，滚动轮播功能", CodeGenTypeEnum.MULTI_FILE);
         Assertions.assertNotNull(result);
         List<String> block = result.collectList().block();
         Assertions.assertNotNull(block);
+        String codeblock = String.join("",block);
+        Assertions.assertNotNull(codeblock);
+        System.out.println(codeblock);
 
     }
 }
