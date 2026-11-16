@@ -10,7 +10,7 @@ import com.zaxxer.hikari.HikariDataSource;
 import java.util.Map;
 
 public class Codegen {
-    private static final String [] TABLES = {"user"};
+    private static final String [] TABLES = {"app"};
     public static void main(String[] args) {
         Dict dict = YamlUtil.loadByPath("application.yml");
         Map<String, Object> dataSourceConfig = dict.getByPath("spring.datasource");
