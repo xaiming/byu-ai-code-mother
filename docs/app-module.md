@@ -7,6 +7,7 @@
 | 权限 | 路径 | 参数 | 返回 data |
 | --- | --- | --- | --- |
 | 用户 | `/add` | JSON：`initPrompt` 必填 | 新应用 id |
+| 用户 | `/deploy` | JSON：`appId` 必填 | AppDeployVO（含网站访问地址） |
 | 用户 | `/update` | JSON：`id`、`appName` 必填 | boolean |
 | 用户 | `/delete` | JSON：`id` 必填 | boolean |
 | 用户 | `/get/vo?id=...` | 查询参数：`id` | AppVO（含创建者公开信息） |
@@ -107,6 +108,8 @@ source.addEventListener('error', event => {
 避免雪花 id 在 JavaScript 数字中丢失精度。
 
 ## 验证
+
+本地部署、Nginx 配置及完整联调方法见 [本地部署说明](local-deployment.md)。
 
 Controller 负责接收 HTTP 参数、获取当前登录用户、调用业务方法和包装响应；
 名称和分页校验、用户查询范围、归属校验、管理员角色校验、数据更新及 VO 分页组装统一由

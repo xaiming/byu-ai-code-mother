@@ -23,6 +23,8 @@ public class AppVO implements Serializable {
 
     private String deployKey;
 
+    private String deployUrl;
+
     private LocalDateTime deployedTime;
 
     private Integer priority;

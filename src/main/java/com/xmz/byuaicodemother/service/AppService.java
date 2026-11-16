@@ -10,6 +10,7 @@ import com.xmz.byuaicodemother.model.dto.app.AppUpdateRequest;
 import com.xmz.byuaicodemother.model.entity.App;
 import com.xmz.byuaicodemother.model.entity.User;
 import com.xmz.byuaicodemother.model.vo.AppVO;
+import com.xmz.byuaicodemother.model.vo.AppDeployVO;
 import reactor.core.publisher.Flux;
 
 import java.util.List;
@@ -31,6 +32,11 @@ public interface AppService extends IService<App> {
      * 与应用对话并流式生成代码，未传消息时使用应用的初始化提示词。
      */
     Flux<String> chatToGenCode(Long appId, String message, User loginUser);
+
+    /**
+     * 部署自己的应用，发布成功后返回稳定的站点访问地址。
+     */
+    AppDeployVO deployApp(Long appId, User loginUser);
 
     /**
      * 修改自己的应用，仅支持名称。

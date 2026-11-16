@@ -1,0 +1,181 @@
+# 本地应用部署
+
+生成完成后调用部署接口，Service 将完整生成结果复制为发布快照，Nginx 从发布目录提供网站访问。
+当前支持 HTML 单文件与 HTML/CSS/JavaScript 多文件两种模式。
+
+## 1. 启动后端
+
+在项目根目录使用 JDK 21 启动应用：
+
+```powershell
+$env:JAVA_HOME = 'E:/develop/jdk21'
+.\mvnw.cmd spring-boot:run
+```
+
+默认 API 地址为 `http://127.0.0.1:8123/api`。也可以直接在 IDEA 运行主类。
+已运行的旧后端需要重启后才能使用新增部署接口。
+
+当前本机 Maven 依赖仓库由 IDEA 指定了单独的 settings.xml；命令行需要同样配置时可执行：
+
+```powershell
+.\mvnw.cmd -s 'E:/develop/apache-maven-3.9.4-bin/apache-maven-3.9.4/conf/settings.xml' spring-boot:run
+```
+
+如果 8123 已被其他实例占用，可以用其他端口启动打包后的新版本：
+
+```powershell
+.\mvnw.cmd -DskipTests package
+& "$env:JAVA_HOME/bin/java.exe" -jar './target/byu-ai-code-mother-0.0.1-SNAPSHOT.jar' --server.port=18123 --server.address=127.0.0.1
+```
+
+此时 API 地址为 `http://127.0.0.1:18123/api`，前端请求部署接口也需要使用对应端口。
+
+## 2. 启动 Nginx
+
+配置模板位于 `deploy/nginx/nginx.conf.template`。运行脚本会替换发布目录和端口，生成本机可直接运行的配置。
+
+```powershell
+.\scripts\Start-LocalNginx.ps1 -NginxHome 'E:/develop/nginx-1.22.0-web'
+```
+
+本机脚本可以自动找到上述安装位置，后续可直接运行：
+
+```powershell
+.\scripts\Start-LocalNginx.ps1
+.\scripts\Start-LocalNginx.ps1 -Action test
+.\scripts\Start-LocalNginx.ps1 -Action stop
+```
+
+重复执行启动命令会重新生成配置并平滑 reload 本项目的 Nginx。脚本会先检查配置，拒绝占用其他程序的端口，
+并通过独立的 prefix 与 PID 管理本项目进程。后台启动使用隐藏窗口。
+若 PowerShell 执行策略阻止脚本，可只对本次进程使用：
+
+```powershell
+pwsh -NoProfile -ExecutionPolicy Bypass -File '.\scripts\Start-LocalNginx.ps1'
+```
+
+默认配置对应关系：
+
+| 项目 | 值 |
+| --- | --- |
+| 网站服务 | `http://127.0.0.1:8081`，仅监听本机回环地址 |
+| 发布目录 | 项目根目录下的 `tmp/code_deploy` |
+| 运行配置 | `tmp/nginx-local/conf/nginx.conf` |
+| Nginx 日志 | `tmp/nginx-local/logs` |
+
+Nginx 使用 `index index.html` 提供首页，正确加载 HTML/CSS/JS 的 MIME 类型；文件不存在返回 404。
+隐藏目录和临时备份不能访问，目录列表关闭。固定地址采用重新验证缓存，并关闭基于秒级时间和文件长度的条件响应，
+避免快速部署同长度文件时出现旧内容。
+
+自定义端口或目录时，需要同步设置后端与 Nginx：
+
+```powershell
+$env:APP_DEPLOY_ROOT = 'E:/code/byu-ai-code-mother/tmp/custom-publish'
+$env:APP_DEPLOY_BASE_URL = 'http://127.0.0.1:8082'
+# 在此环境中重新启动后端，再启动对应静态服务：
+.\scripts\Start-LocalNginx.ps1 -Port 8082 -PublishRoot $env:APP_DEPLOY_ROOT
+```
+
+发布目录不能与生成目录重叠。默认生成目录仍为 `tmp/code_output`，保持与现有生成器一致。
+
+## 3. 调用部署接口
+
+用户登录后，生成接口收到 `done` 即可部署。前端沿用登录 Cookie：
+
+```http
+POST /api/app/deploy
+Content-Type: application/json
+
+{"appId":"应用id"}
+```
+
+成功返回：
+
+```json
+{
+  "code": 0,
+  "data": {
+    "appId": "应用id",
+    "deployKey": "服务端生成的部署标识",
+    "deployUrl": "http://127.0.0.1:8081/部署标识/",
+    "deployedTime": "2026-11-16T21:00:00"
+  },
+  "message": "部署成功"
+}
+```
+
+只允许应用创建者部署。客户端只提交 appId，目录、部署标识、代码类型都由服务端确定。
+不存在、已删除、生成文件不完整、正在生成或部署的应用会被拒绝。
+AppVO 的 `deployUrl` 同步返回当前已发布网站的访问地址。
+
+前端可以按以下方式调用（apiBase 根据实际运行端口配置）：
+
+```javascript
+const response = await fetch(`${apiBase}/app/deploy`, {
+  method: 'POST',
+  credentials: 'include',
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify({ appId }),
+})
+const result = await response.json()
+if (result.code === 0) {
+  // 显示链接与“复制链接”按钮，用户点击链接打开网站。
+  deployUrl.value = result.data.deployUrl
+}
+```
+
+`appId` 保留字符串，避免 JavaScript 精度丢失。站点地址保留末尾 `/`，资源使用 `./style.css`、`./script.js` 等相对引用。
+
+## 4. 发布与失败恢复
+
+Service 内部执行：
+
+1. 校验当前用户与应用归属，获取与生成流程共用的 appId 互斥。
+2. 检查生成文件，仅复制当前类型对应的 `index.html`、`style.css`、`script.js`。
+3. 在发布根目录的 `.staging` 下准备完整快照。
+4. 将旧版本移动到 `.backups`，再将新快照移动至 deployKey 对应目录。
+5. 更新数据库中的 deployKey、deployedTime；失败则恢复旧目录。
+6. 成功后清理临时文件，返回配置的访问地址。无论成功失败都释放互斥。
+
+重复部署复用 deployKey 和 URL；修改生成目录不会影响已发布快照。
+符号链接、目录越界、生成目录与发布目录重叠均拒绝处理。
+数据库更新失败会触发文件补偿，清理旧备份失败只记日志，不会将已经成功的发布报告为失败。
+
+本地版本使用目录重命名切换，两次目录移动之间可能短暂返回 404，不能保证零停机。
+互斥作用于单个后端进程；同一套生成和发布目录应由一个后端实例写入。
+后续生产环境可使用版本目录加原子发布指向，以及跨实例协调机制。
+已发布文件由 Nginx 独立提供，当前没有提供单独的站点下线接口；删除应用记录不会自动删除发布快照。
+
+## 5. 一键验证真实 HTTP 链路
+
+后端和 Nginx 启动后运行：
+
+```powershell
+.\scripts\Test-LocalDeployment.ps1
+# 后端使用临时联调端口时：
+.\scripts\Test-LocalDeployment.ps1 -ApiBaseUrl 'http://127.0.0.1:18123/api'
+```
+
+脚本会注册一个独立测试账号，创建应用并写入带明确标识的 HTML/CSS/JS 测试产物，随后调用真实部署接口。
+验证 HTML/CSS/JS 匿名访问、资源 MIME、编辑与发布隔离，以及重复部署地址稳定且内容更新。
+该脚本不调用外部 AI。演示网站、应用和测试账号保留以便打开查看；每次运行会创建新的演示应用。
+
+结果记录在 `tmp/deployment-local/result.json`，测试账号凭据保存在同目录的 `credentials.json`，均被 Git 忽略。
+本次联调启动的新版本后端 PID 记录在 `tmp/deployment-local/backend.pid`，日志在同目录。
+关闭该联调后端前，应核对 PID 对应命令行包含本项目 jar 和 `--server.port=18123`，避免关闭其他进程。
+
+自动化验证：
+
+```powershell
+.\mvnw.cmd -Dtest=AppControllerTests,AiCodeGeneratorFacadeAppTests,UserServiceLoginStateTests,CodeParserTest,MultiFileStreamSaveTest test
+```
+
+## 6. 来源隔离与后续公网部署
+
+平台 CORS 已改为允许来源白名单，默认允许 localhost/127.0.0.1 上的 5173 和 8123。
+网站来源 8081 不在白名单中。前端使用其他端口时，通过 `APP_CORS_ALLOWED_ORIGINS` 配置逗号分隔的可信来源并重启后端。
+公开站点不应加入平台凭据接口的 CORS 白名单。
+
+本地链接只适用于当前电脑。公网部署需要将发布目录与 Nginx 放在有公网入口的服务器上，配置独立站点域名与 HTTPS，
+并将 `APP_DEPLOY_BASE_URL` 改为对应域名。生成站点域名与平台登录域名分离。
+若后端与 Nginx 使用容器，双方必须挂载同一份发布文件，配置中使用各容器可见的目录。

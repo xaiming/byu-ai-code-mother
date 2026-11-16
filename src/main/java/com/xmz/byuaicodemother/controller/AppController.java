@@ -10,12 +10,14 @@ import com.xmz.byuaicodemother.exception.BusinessException;
 import com.xmz.byuaicodemother.exception.ErrorCode;
 import com.xmz.byuaicodemother.exception.ThrowUtils;
 import com.xmz.byuaicodemother.model.dto.app.AppAddRequest;
+import com.xmz.byuaicodemother.model.dto.app.AppDeployRequest;
 import com.xmz.byuaicodemother.model.dto.app.AppAdminUpdateRequest;
 import com.xmz.byuaicodemother.model.dto.app.AppQueryRequest;
 import com.xmz.byuaicodemother.model.dto.app.AppUpdateRequest;
 import com.xmz.byuaicodemother.model.entity.App;
 import com.xmz.byuaicodemother.model.entity.User;
 import com.xmz.byuaicodemother.model.vo.AppVO;
+import com.xmz.byuaicodemother.model.vo.AppDeployVO;
 import com.xmz.byuaicodemother.service.AppService;
 import com.xmz.byuaicodemother.service.UserService;
 import jakarta.annotation.Resource;
@@ -56,6 +58,17 @@ public class AppController {
         ThrowUtils.throwIf(appAddRequest == null, ErrorCode.PARAMS_ERROR);
         User loginUser = userService.getLoginUser(request);
         return ResultUtils.success(appService.addApp(appAddRequest, loginUser));
+    }
+
+    /**
+     * 部署应用，业务校验、发布快照与部署信息更新由 Service 处理。
+     */
+    @PostMapping("/deploy")
+    public BaseResponse<AppDeployVO> deployApp(@RequestBody AppDeployRequest appDeployRequest,
+                                             HttpServletRequest request) {
+        ThrowUtils.throwIf(appDeployRequest == null, ErrorCode.PARAMS_ERROR);
+        User loginUser = userService.getLoginUser(request);
+        return ResultUtils.success(appService.deployApp(appDeployRequest.getAppId(), loginUser), "部署成功");
     }
 
     /**

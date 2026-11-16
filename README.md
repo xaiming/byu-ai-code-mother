@@ -2,6 +2,9 @@
 
 Spring Boot 项目，使用 JDK 21 和 Maven Wrapper（Maven 3.9.9）。
 
+生成网站后可调用 `/api/app/deploy` 发布并取得访问地址；本地 Nginx 配置、启动脚本和 HTTP 联调步骤见
+[本地应用部署](docs/local-deployment.md)。
+
 ## 启动与验证
 
 先确保 `JAVA_HOME` 指向 JDK 21 的安装目录，然后在项目根目录执行：

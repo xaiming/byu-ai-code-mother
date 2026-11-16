@@ -1,0 +1,36 @@
+worker_processes 1;
+pid logs/nginx.pid;
+error_log logs/error.log warn;
+
+events {
+    worker_connections 1024;
+}
+
+http {
+    include mime.types;
+    default_type application/octet-stream;
+    access_log logs/access.log;
+    sendfile on;
+    charset utf-8;
+
+    server {
+        listen 127.0.0.1:__PORT__;
+        server_name localhost 127.0.0.1;
+        root "__PUBLISH_ROOT__";
+        index index.html;
+        autoindex off;
+        etag off;
+        if_modified_since off;
+
+        # 临时快照、旧版备份及隐藏文件不公开。
+        location ~ (^|/)\. {
+            return 404;
+        }
+
+        location / {
+            try_files $uri $uri/ =404;
+            add_header Cache-Control "no-cache" always;
+            add_header X-Content-Type-Options "nosniff" always;
+        }
+    }
+}

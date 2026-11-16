@@ -12,6 +12,12 @@ spring:
     url: jdbc:mysql://localhost:3306/byu-ai-code-mother
     username: root
     password: xmz725
+app:
+  deployment:
+    publish-root: ${APP_DEPLOY_ROOT:${user.dir}/tmp/code_deploy}
+    base-url: ${APP_DEPLOY_BASE_URL:http://127.0.0.1:8081}
+  cors:
+    allowed-origins: ${APP_CORS_ALLOWED_ORIGINS:http://localhost:5173,http://127.0.0.1:5173,http://localhost:8123,http://127.0.0.1:8123}
 server:
   port: 8123
   servlet:

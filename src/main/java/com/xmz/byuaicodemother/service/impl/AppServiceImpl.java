@@ -22,10 +22,13 @@ import com.xmz.byuaicodemother.model.entity.App;
 import com.xmz.byuaicodemother.model.entity.User;
 import com.xmz.byuaicodemother.model.enums.CodeGenTypeEnum;
 import com.xmz.byuaicodemother.model.vo.AppVO;
+import com.xmz.byuaicodemother.model.vo.AppDeployVO;
 import com.xmz.byuaicodemother.model.vo.UserVO;
 import com.xmz.byuaicodemother.service.AppService;
+import com.xmz.byuaicodemother.service.AppDeploymentService;
 import com.xmz.byuaicodemother.service.UserService;
 import jakarta.annotation.Resource;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import reactor.core.publisher.Flux;
 
@@ -35,6 +38,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -46,6 +50,7 @@ import java.util.stream.Collectors;
  * @since 2026-11-16
  */
 @Service
+@Slf4j
 public class AppServiceImpl extends ServiceImpl<AppMapper, App> implements AppService {
 
     private static final Set<String> SORT_FIELDS = Set.of(
@@ -58,10 +63,13 @@ public class AppServiceImpl extends ServiceImpl<AppMapper, App> implements AppSe
     @Resource
     private AiCodeGeneratorFacade aiCodeGeneratorFacade;
 
+    @Resource
+    private AppDeploymentService appDeploymentService;
+
     /**
-     * 同一应用在当前进程中同时只允许一条生成流，结束、失败或取消后释放。
+     * 当前进程内，生成与部署共用同一套应用互斥控制。
      */
-    private final Set<Long> generatingAppIds = ConcurrentHashMap.newKeySet();
+    private final Set<Long> activeAppOperations = ConcurrentHashMap.newKeySet();
 
     @Override
     public long addApp(AppAddRequest appAddRequest, User loginUser) {
@@ -90,12 +98,54 @@ public class AppServiceImpl extends ServiceImpl<AppMapper, App> implements AppSe
         String userMessage = StrUtil.isBlank(message) ? app.getInitPrompt() : message;
         ThrowUtils.throwIf(StrUtil.isBlank(userMessage), ErrorCode.PARAMS_ERROR, "提示词不能为空");
         return Flux.defer(() -> {
-            if (!generatingAppIds.add(appId)) {
-                return Flux.error(new BusinessException(ErrorCode.OPERATION_ERROR, "应用正在生成，请稍后重试"));
+            if (!activeAppOperations.add(appId)) {
+                return Flux.error(new BusinessException(ErrorCode.OPERATION_ERROR, "应用正在生成或部署，请稍后重试"));
             }
             return Flux.defer(() -> aiCodeGeneratorFacade.generateAndSaveCodeStream(userMessage, codeGenType, appId))
-                    .doFinally(signal -> generatingAppIds.remove(appId));
+                    .doFinally(signal -> activeAppOperations.remove(appId));
         });
+    }
+
+    @Override
+    public AppDeployVO deployApp(Long appId, User loginUser) {
+        validLoginUser(loginUser);
+        ThrowUtils.throwIf(appId == null || appId <= 0, ErrorCode.PARAMS_ERROR);
+        ThrowUtils.throwIf(!activeAppOperations.add(appId), ErrorCode.OPERATION_ERROR, "应用正在生成或部署，请稍后重试");
+        AppDeploymentService.Publication publication = null;
+        try {
+            // 在获取互斥后重新读取部署信息，连续部署时复用最新的 deployKey。
+            App app = getExistingApp(appId);
+            ThrowUtils.throwIf(!loginUser.getId().equals(app.getUserId()), ErrorCode.NO_AUTH_ERROR, "只能部署自己的应用");
+            String deployKey = StrUtil.isBlank(app.getDeployKey())
+                    ? UUID.randomUUID().toString().replace("-", "") : app.getDeployKey();
+            publication = appDeploymentService.prepare(app, deployKey);
+            appDeploymentService.activate(publication);
+            LocalDateTime deployedTime = LocalDateTime.now();
+            App update = new App();
+            update.setId(appId);
+            update.setDeployKey(deployKey);
+            update.setDeployedTime(deployedTime);
+            ThrowUtils.throwIf(!this.updateById(update), ErrorCode.OPERATION_ERROR, "保存部署信息失败");
+            AppDeployVO result = new AppDeployVO();
+            result.setAppId(appId);
+            result.setDeployKey(deployKey);
+            result.setDeployUrl(publication.getDeployUrl());
+            result.setDeployedTime(deployedTime);
+            appDeploymentService.complete(publication);
+            return result;
+        } catch (RuntimeException error) {
+            if (publication != null) {
+                try {
+                    appDeploymentService.rollback(publication);
+                } catch (RuntimeException rollbackError) {
+                    error.addSuppressed(rollbackError);
+                    log.error("部署失败且恢复发布目录失败，appId={}", appId, error);
+                }
+            }
+            throw error;
+        } finally {
+            activeAppOperations.remove(appId);
+        }
     }
 
     @Override
@@ -235,6 +285,7 @@ public class AppServiceImpl extends ServiceImpl<AppMapper, App> implements AppSe
             return null;
         }
         AppVO appVO = BeanUtil.copyProperties(app, AppVO.class);
+        fillDeployUrl(app, appVO);
         if (app.getUserId() != null) {
             appVO.setUser(userService.getUserVO(userService.getById(app.getUserId())));
         }
@@ -254,6 +305,7 @@ public class AppServiceImpl extends ServiceImpl<AppMapper, App> implements AppSe
                 .collect(Collectors.toMap(UserVO::getId, Function.identity()));
         return appList.stream().map(app -> {
             AppVO appVO = BeanUtil.copyProperties(app, AppVO.class);
+            fillDeployUrl(app, appVO);
             appVO.setUser(userVOMap.get(app.getUserId()));
             return appVO;
         }).collect(Collectors.toList());
@@ -264,6 +316,12 @@ public class AppServiceImpl extends ServiceImpl<AppMapper, App> implements AppSe
         App app = this.getById(id);
         ThrowUtils.throwIf(app == null, ErrorCode.NOT_FOUND_ERROR, "应用不存在");
         return app;
+    }
+
+    private void fillDeployUrl(App app, AppVO appVO) {
+        if (StrUtil.isNotBlank(app.getDeployKey()) && app.getDeployedTime() != null) {
+            appVO.setDeployUrl(appDeploymentService.getDeployUrl(app.getDeployKey()));
+        }
     }
 
     private void validLoginUser(User loginUser) {
