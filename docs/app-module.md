@@ -18,6 +18,8 @@
 | 管理员 | `/admin/list/page` | JSON：AppQueryRequest | Page&lt;App&gt; |
 | 管理员 | `/admin/get?id=...` | 查询参数：`id` | App |
 | 用户 | GET `/chat/gen/code?appId=...&message=...` | 查询参数：`appId`，可选 `message` | SSE 事件流 |
+| 创建者 | GET `/chat/gen/stream?appId=...` | 查询参数：`appId` | 回放并继续接收当前一轮的 SSE 分片。没有活动任务时返回 `idle` |
+| 创建者 | POST `/chat/gen/stop?appId=...&generationId=...` | 查询参数：`appId`、`generationId` | 是否取消了指定任务。任务已进入文件保存阶段时返回 `false` |
 
 用户只能修改、删除自己的应用；管理员通过管理员接口修改、删除任意应用。
 登录用户可以查看其他应用的详情，以支持从精选列表进入详情页。
@@ -65,7 +67,7 @@
 单文件输出到 `tmp/code_output/html_应用id/index.html`；多文件输出到
 `tmp/code_output/multi_file_应用id/` 下的 `index.html`、`style.css` 和 `script.js`。
 同一应用后续生成复用该目录，不同应用使用各自目录；目录命名与 `deployKey` 分离。
-当前进程内同一应用同时只允许一条生成流，完成、失败或取消时释放占用。
+当前进程内同一应用同时只运行一轮生成，完成、失败或主动取消时释放占用。关闭对话页或 SSE 连接后，任务在服务端继续生成。
 多文件内容不完整时会尝试补生成缺失文件，完整校验通过后才写入。
 
 响应为 UTF-8 编码的 `text/event-stream`：
@@ -78,7 +80,7 @@ data:{}
 
 ```
 
-普通消息的 `data` 是 JSON，取出 `d` 后按顺序拼接。`done` 表示生成结果已保存。
+任务开始或重新连接时先发送 `started`，其 JSON 数据包含 `generationId`。普通消息的 `data` 是 JSON，取出 `d` 后按顺序拼接。`done` 表示生成结果已保存。
 JSON 封装保留分片首尾空格、连续空格、制表符、换行和纯空白分片；前端直接拼接 `JSON.parse(event.data).d`，
 不要对分片执行 `trim()`，也不要过滤纯空白分片。保存文件时，现有解析器会裁掉代码块整体首尾的空白，
 代码内部的空格、缩进、换行及字符串中的空格保留。
@@ -134,7 +136,7 @@ Nginx 预览入口允许无凭据跨域 GET / HEAD / OPTIONS，以支持前端�
 
 ### 进入对话页和加载更早消息
 
-前端接入时先调用应用历史接口。只有创建者成功查到空历史时，才省略 `message` 调用生成接口。已有历史就直接展示。管理后台的全局查询使用独立的页码参数。
+前端接入时先调用应用历史接口。只有创建者成功查到空历史时，才省略 `message` 调用生成接口。如果最新一条是尚无结果的用户消息，创建者可以重新连接该应用的活动任务。管理后台的全局查询使用独立的页码参数。
 
 两个接口都按创建时间降序返回，时间相同时按消息 ID 降序。假设应用有 12 条同一秒内写入的消息，ID 为 101 到 112：
 
@@ -145,13 +147,13 @@ Nginx 预览入口允许无凭据跨域 GET / HEAD / OPTIONS，以支持前端�
 
 ### 一轮生成如何写入历史
 
-`AppController.chatToGenCode` 取得登录用户，把请求交给 `AppServiceImpl.chatToGenCode`。一次 SSE 订阅对应一个 `ChatTurn`。
+`AppController.chatToGenCode` 取得登录用户，把请求交给 `AppServiceImpl.chatToGenCode`。一次生成请求创建一个 `ChatTurn`，创建者可重连并查看同一轮回复。
 
 1. `startChatTurn` 获取应用占用并校验归属。请求省略消息时，检查应用是否已有历史，再决定是否使用 `initPrompt`。确认消息后，先写入一条 `user` 记录。
 2. `AiCodeGeneratorFacade` 调用模型并保存生成文件。分片一边送给前端，一边追加进本轮的 `StringBuilder`。
-3. `finishChatTurn` 将完整回复写为 `ai`，生成失败或取消则写为 `error`。收尾后释放应用占用。Controller 在成功入库后发送 `done`；断开连接的客户端下次查历史时可看到中断记录。
+3. `finishChatTurn` 将完整回复写为 `ai`，生成失败或主动取消则写为 `error`。收尾后释放应用占用。Controller 在成功入库后发送 `done`。重新打开页面可接回活动任务，已结束的任务可以通过历史接口查看。
 
-对话历史供页面展示和管理员查询。模型生成时仍从当前网站文件读取代码作为修改基准。
+MySQL 保存完整对话历史。生成前按应用 ID 把最近已完成的用户消息和 AI 回复写入 Redis，供 LangChain4j 的 20 条消息窗口使用。Redis 初始化暂时失败时，本轮使用从 MySQL 加载的临时记忆窗口。生成结束后按已写入的历史重建 Redis 记忆，失败和停止记录也保存在 MySQL。模型仍读取当前网站文件作为修改基准，历史里的超长 AI 回复只在记忆窗口中截取前 4,000 个字符。`BYU_CHAT_MEMORY_TTL` 控制 Redis 对话记忆的过期秒数，默认 604800 秒（7 天）。
 
 ### 删除应用如何清理历史
 

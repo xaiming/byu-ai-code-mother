@@ -2,6 +2,8 @@ import { test, expect } from '@playwright/test'
 
 const APP_ID = '1980000000000000001'
 const OTHER_ID = '1980000000000000002'
+const historyPath = `/chatHistory/app/${APP_ID}`
+const adminHistoryPath = '/chatHistory/admin/list/page'
 const user = { id: '1000000000000000001', userName: '创作者', userRole: 'user' }
 const app = {
   id: APP_ID,
@@ -14,6 +16,21 @@ const app = {
   user,
 }
 
+function historyRecord(sequence, messageType, message) {
+  return {
+    id: `1990000000000000${String(sequence).padStart(3, '0')}`,
+    appId: APP_ID,
+    userId: user.id,
+    messageType,
+    message,
+    createTime: '2026-11-16T10:00:00',
+  }
+}
+
+function completedHistory(reply = '网站代码已生成。') {
+  return [historyRecord(1, 'user', app.initPrompt), historyRecord(2, 'ai', reply)]
+}
+
 async function mockApi(page, options = {}) {
   const state = {
     requests: [],
@@ -22,6 +39,8 @@ async function mockApi(page, options = {}) {
     myCount: options.myCount || 1,
     preview: options.preview ?? true,
     failure: options.failure || '',
+    history: options.history || [],
+    historyFailure: options.historyFailure || '',
   }
   await page.route(/^http:\/\/(localhost|127\.0\.0\.1):8082\//, async (route) => {
     await route.fulfill({
@@ -65,7 +84,34 @@ async function mockApi(page, options = {}) {
         deployUrl: 'http://localhost:8080/blog/',
         deployedTime: '2026-11-16T12:00:00',
       }
-    else if (path.includes('/list/')) {
+    else if (path === historyPath) {
+      if (state.historyFailure) {
+        await route.fulfill({ headers, json: { code: 50000, message: state.historyFailure } })
+        return
+      }
+      const lastId = url.searchParams.get('lastId')
+      const older = [...state.history].reverse().filter((item) => !lastId || item.id < lastId)
+      const records = older.slice(0, 10)
+      const hasMore = older.length > records.length
+      data = { records, hasMore, nextCursor: hasMore ? records.at(-1).id : null }
+    } else if (path === adminHistoryPath) {
+      const { appId, userId, messageType, pageNum, pageSize } = body
+      const matching = [...state.history]
+        .reverse()
+        .filter(
+          (item) =>
+            (!appId || item.appId === appId) &&
+            (!userId || item.userId === userId) &&
+            (!messageType || item.messageType === messageType),
+        )
+      const offset = (pageNum - 1) * pageSize
+      data = {
+        records: matching.slice(offset, offset + pageSize),
+        totalRow: String(matching.length),
+      }
+    } else if (path === '/app/chat/gen/stop') {
+      data = await page.evaluate(() => globalThis.__stopGeneration?.() ?? false)
+    } else if (path.includes('/list/')) {
       if (state.failure) {
         await route.fulfill({ headers, json: { code: 50000, message: state.failure } })
         return
@@ -109,7 +155,7 @@ async function mockStream(page, mode = 'success', firstChunk = '正在创建你�
       const originalFetch = globalThis.fetch
       globalThis.fetch = async (input, init) => {
         const url = String(input)
-        if (!url.includes('/app/chat/gen/code')) return originalFetch(input, init)
+        if (!/\/app\/chat\/gen\/(code|stream)\?/.test(url)) return originalFetch(input, init)
         globalThis.__sseCalls.push(url)
         const scenario = globalThis.__sseMode
         let timer
@@ -117,33 +163,44 @@ async function mockStream(page, mode = 'success', firstChunk = '正在创建你�
         const stream = new ReadableStream({
           start(controller) {
             const encoder = new TextEncoder()
+            controller.enqueue(
+              encoder.encode(
+                'event: started\ndata: {"generationId":"d27719cb-40e2-4bf8-8413-8222b1b55b01"}\n\n',
+              ),
+            )
             controller.enqueue(encoder.encode(`data: ${JSON.stringify({ d: firstChunk })}\n\n`))
+            globalThis.__stopGeneration = () => {
+              if (aborted) return false
+              clearTimeout(timer)
+              controller.enqueue(
+                encoder.encode('event: error\ndata: {"code":50002,"message":"生成已中断"}\n\n'),
+              )
+              controller.close()
+              return true
+            }
             init.signal.addEventListener('abort', () => {
               aborted = true
               clearTimeout(timer)
               controller.error(new DOMException('Aborted', 'AbortError'))
             })
-            timer = setTimeout(
-              () => {
-                if (aborted) return
-                if (scenario === 'error')
-                  controller.enqueue(
-                    encoder.encode(
-                      'event: error\ndata: {"code":50000,"message":"文件保存失败"}\n\n',
-                    ),
-                  )
-                else if (scenario === 'unauthenticated')
-                  controller.enqueue(
-                    encoder.encode('event: error\ndata: {"code":40100,"message":"登录已失效"}\n\n'),
-                  )
-                else if (scenario === 'success')
-                  controller.enqueue(
-                    encoder.encode('data: {"d":"网站代码已生成。"}\n\nevent: done\ndata: {}\n\n'),
-                  )
-                controller.close()
-              },
-              scenario === 'slow' ? 15000 : 700,
-            )
+            const finish = () => {
+              if (aborted) return
+              if (scenario === 'error')
+                controller.enqueue(
+                  encoder.encode('event: error\ndata: {"code":50000,"message":"文件保存失败"}\n\n'),
+                )
+              else if (scenario === 'unauthenticated')
+                controller.enqueue(
+                  encoder.encode('event: error\ndata: {"code":40100,"message":"登录已失效"}\n\n'),
+                )
+              else if (scenario === 'success' || scenario === 'manual')
+                controller.enqueue(
+                  encoder.encode('data: {"d":"网站代码已生成。"}\n\nevent: done\ndata: {}\n\n'),
+                )
+              controller.close()
+            }
+            if (scenario === 'manual') globalThis.__finishGeneration = finish
+            else timer = setTimeout(finish, scenario === 'slow' ? 15000 : 700)
           },
           cancel() {
             clearTimeout(timer)
@@ -214,7 +271,7 @@ test('两个列表的查看作品均在新标签页打开部署地址，保留�
 
 test('创建、自动流式生成、完成后预览、部署、刷新不重复生成', async ({ page }) => {
   const state = await mockApi(page)
-  await mockStream(page)
+  await mockStream(page, 'manual')
   await page.goto('/')
   await page.getByRole('textbox', { name: '描述你想创建的应用' }).fill('帮我创建一个个人博客')
   await page.getByRole('button', { name: '创建应用', exact: true }).click()
@@ -222,6 +279,7 @@ test('创建、自动流式生成、完成后预览、部署、刷新不重复�
   await expect(page.locator('.message-content').last()).toContainText('正在创建')
   await expect(page.locator('iframe')).toHaveCount(0)
   await expect(page.getByRole('button', { name: '部署应用', exact: true })).toBeDisabled()
+  await page.evaluate(() => globalThis.__finishGeneration())
   await expect(page.locator('iframe')).toHaveAttribute(
     'src',
     new RegExp(`:8082/multi_file_${APP_ID}/`),
@@ -231,7 +289,8 @@ test('创建、自动流式生成、完成后预览、部署、刷新不重复�
   ).toBeVisible()
   const calls = await page.evaluate(() => globalThis.__sseCalls)
   expect(calls).toHaveLength(1)
-  expect(new URL(calls[0]).searchParams.get('message')).toBe(app.initPrompt)
+  expect(new URL(calls[0]).searchParams.has('message')).toBe(false)
+  await expect(page.locator('.chat-message.user')).toContainText(app.initPrompt)
   expect(state.requests.find((item) => item.path === '/app/add').body).toEqual({
     initPrompt: app.initPrompt,
   })
@@ -241,6 +300,7 @@ test('创建、自动流式生成、完成后预览、部署、刷新不重复�
     'http://localhost:8080/blog/',
   )
   expect(state.requests.find((item) => item.path === '/app/deploy').body.appId).toBe(APP_ID)
+  state.history = completedHistory()
   await page.reload()
   await expect(page.locator('iframe')).toBeVisible()
   expect(await page.evaluate(() => globalThis.__sseCalls)).toHaveLength(0)
@@ -254,7 +314,7 @@ for (const [mode, text] of [
   test(`生成异常 ${mode} 不显示预览，允许重新生成`, async ({ page }) => {
     await mockApi(page)
     await mockStream(page, mode)
-    await page.goto(`/app/chat/${APP_ID}?generate=1`)
+    await page.goto(`/app/chat/${APP_ID}`)
     await expect(page.locator('.generation-error')).toContainText(text)
     await expect(page.locator('iframe')).toHaveCount(0)
     await expect(page.getByRole('button', { name: '部署应用', exact: true })).toBeDisabled()
@@ -269,21 +329,62 @@ for (const [mode, text] of [
   })
 }
 
-test('停止生成会中止连接且不显示未完成文件', async ({ page }) => {
-  await mockApi(page)
+test('点击停止会取消服务端生成且不显示未完成文件', async ({ page }) => {
+  const state = await mockApi(page)
   await mockStream(page, 'slow')
-  await page.goto(`/app/chat/${APP_ID}?generate=1`)
+  await page.goto(`/app/chat/${APP_ID}`)
   await expect(page.locator('.message-content').last()).toContainText('正在创建')
   await page.getByRole('button', { name: '停止', exact: true }).click()
   await expect(page.locator('.generation-error')).toContainText('已停止生成')
   await expect(page.locator('iframe')).toHaveCount(0)
   await expect(page.getByRole('textbox', { name: '输入消息' })).toBeEnabled()
+  expect(state.requests.filter((item) => item.path === '/app/chat/gen/stop')).toHaveLength(1)
+})
+
+test('离开对话页后重新打开可接回生成，且只发起一轮', async ({ page }) => {
+  const state = await mockApi(page)
+  await mockStream(page, 'slow')
+  await page.goto(`/app/chat/${APP_ID}`)
+  await expect(page.locator('.message-content').last()).toContainText('正在创建')
+  state.history = [historyRecord(1, 'user', app.initPrompt)]
+
+  await page.getByRole('link', { name: '返回首页' }).click()
+  await expect(page).toHaveURL('/')
+  await page.evaluate(() => { globalThis.__sseMode = 'success' })
+  await page.goBack()
+
+  await expect(page.locator('.chat-message.user')).toHaveCount(1)
+  await expect(page.locator('.chat-message.assistant')).toContainText('网站代码已生成')
+  await expect(page.locator('iframe')).toBeVisible()
+  const calls = await page.evaluate(() => globalThis.__sseCalls.map((url) => new URL(url).pathname))
+  expect(calls).toEqual(['/api/app/chat/gen/code', '/api/app/chat/gen/stream'])
+  expect(state.requests.filter((item) => item.path === '/app/chat/gen/stop')).toHaveLength(0)
+})
+
+test('生成在重新连接前已结束时，从历史恢复结果', async ({ page }) => {
+  const state = await mockApi(page, { history: [historyRecord(1, 'user', app.initPrompt)] })
+  await page.route('**/api/app/chat/gen/stream?*', async (route) => {
+    state.history = completedHistory('后台已完成')
+    await route.fulfill({
+      headers: {
+        'Access-Control-Allow-Origin': 'http://127.0.0.1:5174',
+        'Access-Control-Allow-Credentials': 'true',
+        'Content-Type': 'text/event-stream; charset=UTF-8',
+      },
+      body: 'event: idle\ndata: {}\n\n',
+    })
+  })
+  await page.goto(`/app/chat/${APP_ID}`)
+  await expect(page.locator('.chat-message.user')).toHaveCount(1)
+  await expect(page.locator('.chat-message.assistant')).toContainText('后台已完成')
+  await expect(page.locator('iframe')).toBeVisible()
+  expect(state.requests.filter((item) => item.path === historyPath)).toHaveLength(2)
 })
 
 test('生成后预览资源不可用时仍可部署，资源恢复后可重试预览', async ({ page }) => {
   const state = await mockApi(page, { preview: false })
   await mockStream(page)
-  await page.goto(`/app/chat/${APP_ID}?generate=1`)
+  await page.goto(`/app/chat/${APP_ID}`)
   await expect(page.locator('.preview-error')).toContainText('网站代码已生成，预览暂不可用')
   await expect(page.locator('iframe')).toHaveCount(0)
   await expect(page.getByRole('button', { name: '部署应用', exact: true })).toBeEnabled()
@@ -295,23 +396,65 @@ test('生成后预览资源不可用时仍可部署，资源恢复后可重试�
 })
 
 test('后续对话发送新要求并在完成前隐藏预览', async ({ page }) => {
-  await mockApi(page)
-  await mockStream(page)
+  await mockApi(page, { history: completedHistory() })
+  await mockStream(page, 'manual')
   await page.goto(`/app/chat/${APP_ID}`)
   await expect(page.locator('iframe')).toBeVisible()
   await page.getByRole('textbox', { name: '输入消息' }).fill('将背景改为蓝色，并保留文章列表')
   await page.getByRole('button', { name: '发送消息' }).click()
   await expect(page.locator('.message-content').last()).toContainText('正在创建')
   await expect(page.locator('iframe')).toHaveCount(0)
+  await page.evaluate(() => globalThis.__finishGeneration())
   await expect(page.locator('iframe')).toBeVisible()
   const calls = await page.evaluate(() => globalThis.__sseCalls)
   expect(new URL(calls[0]).searchParams.get('message')).toBe('将背景改为蓝色，并保留文章列表')
 })
 
+test('首次加载最新十条，点击加载更多后按时间顺序保留已有消息', async ({ page }) => {
+  const history = Array.from({ length: 12 }, (_, index) =>
+    historyRecord(index + 1, index % 2 ? 'ai' : 'user', `第 ${index + 1} 条消息`),
+  )
+  const state = await mockApi(page, { history })
+  await mockStream(page)
+  await page.goto(`/app/chat/${APP_ID}`)
+  const messages = page.locator('.chat-message .message-content')
+  await expect(messages).toHaveText(history.slice(2).map((item) => item.message))
+  await expect(page.locator('.chat-message.user')).toHaveCount(5)
+  await expect(page.locator('.chat-message.assistant')).toHaveCount(5)
+  await expect(page.locator('iframe')).toBeVisible()
+  const historyRequests = () => state.requests.filter((item) => item.path === historyPath)
+  expect(historyRequests()).toHaveLength(1)
+  expect(historyRequests()[0].url.searchParams.has('lastId')).toBe(false)
+  const more = page.getByRole('button', { name: '加载更多' })
+  await more.click()
+  await expect(messages).toHaveText(history.map((item) => item.message))
+  await expect(more).toHaveCount(0)
+  expect(historyRequests()).toHaveLength(2)
+  expect(historyRequests()[1].url.searchParams.get('lastId')).toBe(history[2].id)
+  expect(await page.evaluate(() => globalThis.__sseCalls)).toHaveLength(0)
+})
+
+test('历史查询失败时不会自动生成，重试后展示已保存的失败消息', async ({ page }) => {
+  const state = await mockApi(page, {
+    history: [historyRecord(1, 'user', app.initPrompt), historyRecord(2, 'error', '生成已中断')],
+    historyFailure: '历史服务暂不可用',
+  })
+  await mockStream(page)
+  await page.goto(`/app/chat/${APP_ID}`)
+  await expect(page.getByText('历史服务暂不可用')).toBeVisible()
+  expect(await page.evaluate(() => globalThis.__sseCalls)).toHaveLength(0)
+  state.historyFailure = ''
+  await page.getByRole('button', { name: /重\s*试/ }).click()
+  await expect(page.locator('.chat-message.assistant')).toContainText('生成已中断')
+  await expect(page.locator('.chat-message.assistant .message-meta')).toContainText('生成失败')
+  await expect(page.locator('iframe')).toBeVisible()
+  expect(await page.evaluate(() => globalThis.__sseCalls)).toHaveLength(0)
+})
+
 test('SSE 登录失效复用全局权限处理', async ({ page }) => {
   await mockApi(page)
   await mockStream(page, 'unauthenticated')
-  await page.goto(`/app/chat/${APP_ID}?generate=1`)
+  await page.goto(`/app/chat/${APP_ID}`)
   await expect(page).toHaveURL(/\/user\/login\?redirect=/)
 })
 
@@ -377,6 +520,9 @@ test('普通用户只能修改自己的名称，不能进入管理页', async ({
   })
   await page.goto('/admin/appManage')
   await expect(page).toHaveURL('/403')
+  await page.goto('/admin/chatHistoryManage')
+  await expect(page).toHaveURL('/403')
+  expect(state.requests.some((item) => item.path === adminHistoryPath)).toBe(false)
 })
 
 test('他人的应用仅可查看，无法编辑、对话或部署', async ({ page }) => {
@@ -386,6 +532,8 @@ test('他人的应用仅可查看，无法编辑、对话或部署', async ({ pa
   await expect(page.locator('iframe')).toBeVisible()
   await expect(page.getByRole('textbox', { name: '输入消息' })).toHaveCount(0)
   await expect(page.getByRole('button', { name: '部署应用', exact: true })).toHaveCount(0)
+  expect(state.requests.some((item) => item.path === historyPath)).toBe(false)
+  expect(await page.evaluate(() => globalThis.__sseCalls)).toHaveLength(0)
   await page.goto(`/app/edit/${APP_ID}`)
   await expect(page).toHaveURL('/403')
   expect(state.requests.some((item) => item.path === '/app/update')).toBe(false)
@@ -432,6 +580,45 @@ test('管理员查询完整字段、不限制每页数量、精选、详情、�
   await expect
     .poll(() => state.requests.some((item) => item.path === '/app/admin/delete'))
     .toBe(true)
+})
+
+test('管理员从菜单进入对话管理，分页、筛选并查看完整消息', async ({ page }) => {
+  const history = Array.from({ length: 12 }, (_, index) =>
+    historyRecord(index + 1, index % 2 ? 'ai' : 'user', `对话消息 ${index + 1}`),
+  )
+  const state = await mockApi(page, { role: 'admin', history })
+  await page.goto('/')
+  await page.getByRole('link', { name: '对话管理', exact: true }).click()
+  await expect(page).toHaveURL('/admin/chatHistoryManage')
+  await expect(page.getByRole('heading', { name: '对话管理' })).toBeVisible()
+  const detailsButtons = page.getByRole('button', { name: '详情', exact: true })
+  await expect(detailsButtons).toHaveCount(10)
+  await page.locator('.ant-pagination-item-2').click()
+  await expect(detailsButtons).toHaveCount(2)
+  const latestQuery = () =>
+    state.requests.filter((item) => item.path === adminHistoryPath).at(-1).body
+  expect(latestQuery()).toEqual({ pageNum: 2, pageSize: 10 })
+  await page.getByRole('textbox', { name: '应用 ID' }).fill(APP_ID)
+  await page.getByRole('textbox', { name: '用户 ID' }).fill(user.id)
+  await page.getByRole('combobox', { name: '消息类型' }).click()
+  await page.locator('.ant-select-dropdown').getByText('AI', { exact: true }).click()
+  await page.getByRole('button', { name: /搜\s*索/, exact: true }).click()
+  await expect(detailsButtons).toHaveCount(6)
+  expect(latestQuery()).toEqual({
+    appId: APP_ID,
+    userId: user.id,
+    messageType: 'ai',
+    pageNum: 1,
+    pageSize: 10,
+  })
+  await detailsButtons.first().click()
+  const details = page.getByRole('dialog', { name: '对话详情' })
+  await expect(details).toContainText(history.at(-1).id)
+  await expect(details).toContainText(history.at(-1).message)
+  await details.getByRole('button', { name: 'Close', exact: true }).click()
+  await page.getByRole('button', { name: /重\s*置/, exact: true }).click()
+  await expect(detailsButtons).toHaveCount(10)
+  expect(latestQuery()).toEqual({ pageNum: 1, pageSize: 10 })
 })
 
 test('管理员可更新他人应用名称、封面和优先级', async ({ page }) => {
@@ -482,7 +669,7 @@ test('列表请求失败可重试，恢复后正常显示', async ({ page }) => 
 
 test('手机尺寸首页无横向溢出，对话页可切换网页预览', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 })
-  await mockApi(page)
+  await mockApi(page, { history: completedHistory() })
   await page.goto('/')
   await expect(page.locator('.app-card').first()).toBeVisible()
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
@@ -501,7 +688,7 @@ test('手机尺寸首页无横向溢出，对话页可切换网页预览', async
 
 test('桌面首页与工作台布局可正常渲染', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 1000 })
-  await mockApi(page, { myCount: 3 })
+  await mockApi(page, { myCount: 3, history: completedHistory() })
   await page.goto('/')
   await expect(page.locator('.app-card')).toHaveCount(6)
   await page.screenshot({ path: 'test-results/home-desktop.png', fullPage: true })
@@ -510,31 +697,24 @@ test('桌面首页与工作台布局可正常渲染', async ({ page }) => {
   await page.screenshot({ path: 'test-results/chat-desktop.png', fullPage: true })
 })
 
-async function seedReply(page, content) {
-  await page.addInitScript(
-    ({ content, userId, appId }) => {
-      sessionStorage.setItem(
-        `app:chat:${userId}:${appId}`,
-        JSON.stringify([{ id: 'code-example', role: 'assistant', content, status: 'complete' }]),
-      )
-      Object.defineProperty(navigator, 'clipboard', {
-        configurable: true,
-        value: {
-          writeText: async (text) => {
-            globalThis.__copiedCode = text
-          },
+async function mockClipboard(page) {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: {
+        writeText: async (text) => {
+          globalThis.__copiedCode = text
         },
-      })
-    },
-    { content, userId: user.id, appId: APP_ID },
-  )
+      },
+    })
+  })
 }
 
 test('AI 代码块按语言高亮并准确复制源码，刷新后仍高亮', async ({ page }) => {
-  await mockApi(page)
   const html = '  <h1 class="title">你好，世界</h1>\n'
   const content = `下面是网站的三个文件：\n\`\`\`html\n${html}\`\`\`\n\`\`\`css\n.title { color: red; }\n\`\`\`\n\`\`\`javascript\nconst title = "你好";\nconsole.log(title);\n\`\`\``
-  await seedReply(page, content)
+  await mockApi(page, { history: completedHistory(content) })
+  await mockClipboard(page)
   await page.goto(`/app/chat/${APP_ID}`)
   const htmlBlock = page.getByRole('region', { name: 'HTML 代码块', exact: true })
   await expect(page.locator('.code-block')).toHaveCount(3)
@@ -564,7 +744,7 @@ test('流式未闭合的代码块立即高亮，停止后保留完整内容', as
   await mockApi(page)
   const code = '<h1 class="title">流式生成中的页面</h1>\n  <main'
   await mockStream(page, 'slow', `\`\`\`html\n${code}`)
-  await page.goto(`/app/chat/${APP_ID}?generate=1`)
+  await page.goto(`/app/chat/${APP_ID}`)
   const block = page.getByRole('region', { name: 'HTML 代码块', exact: true })
   await expect(block.locator('code')).toHaveText(code)
   await expect(block.locator('.hljs-name').first()).toHaveText('h1')
@@ -577,16 +757,16 @@ test('流式未闭合的代码块立即高亮，停止后保留完整内容', as
 
 test('HTML 和未知语言源码仅作为文本显示，长行在手机上不撑破布局', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 })
-  await mockApi(page)
   const code =
     '<img id="injected-code" src="x" onerror="globalThis.__unsafe = true">\n' +
     'const longLine = "' +
     'x'.repeat(500) +
     '";\n'
-  await seedReply(
-    page,
-    `<img id="injected-text" src="x" onerror="globalThis.__unsafe = true">\n\`\`\`unknown-language\n${code}\`\`\``,
-  )
+  await mockApi(page, {
+    history: completedHistory(
+      `<img id="injected-text" src="x" onerror="globalThis.__unsafe = true">\n\`\`\`unknown-language\n${code}\`\`\``,
+    ),
+  })
   await page.goto(`/app/chat/${APP_ID}`)
   await expect(page.locator('.code-block code')).toHaveText(code)
   await expect(page.locator('#injected-code, #injected-text')).toHaveCount(0)

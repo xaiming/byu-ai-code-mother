@@ -49,7 +49,7 @@ async function createApp() {
     const { data } = await appControllerAddApp({ initPrompt: prompt.value.trim() })
     const id = unwrap(data)
     // 新建标记在对话页发送前移除，刷新页面不会重复发起生成。
-    await router.push({ path: `/app/chat/${id}`, query: { generate: '1' } })
+    await router.push(`/app/chat/${id}`)
     prompt.value = ''
     writeSession('app:create-draft', null)
   } catch (error) {

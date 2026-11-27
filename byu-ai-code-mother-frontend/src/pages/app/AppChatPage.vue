@@ -1,13 +1,18 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
-import { RouterLink, useRoute, useRouter } from 'vue-router'
+import { RouterLink, useRoute } from 'vue-router'
 import { message } from 'ant-design-vue'
 import { appControllerDeployApp, appControllerGetAppVoById } from '@/api/appController'
-import { generateApp } from '@/services/appChat'
+import { chatHistoryControllerListAppHistory } from '@/api/chatHistoryController'
+import {
+  generateApp,
+  GenerationStoppedError,
+  stopAppGeneration,
+  watchAppGeneration,
+} from '@/services/appChat'
 import { useLoginUserStore } from '@/stores/loginUser'
 import { getPreviewUrl, httpUrl } from '@/config/app'
 import { errorMessage, showError, unwrap } from '@/utils/error'
-import { readSession, writeSession } from '@/utils/session'
 import AppIcon from '@/components/AppIcon.vue'
 import AppDetails from '@/components/AppDetails.vue'
 import ChatMessageContent from '@/components/ChatMessageContent.vue'
@@ -21,14 +26,17 @@ type ChatMessage = {
   status: 'complete' | 'streaming' | 'error' | 'stopped'
 }
 const route = useRoute()
-const router = useRouter()
 const store = useLoginUserStore()
 const app = ref<API.AppVO>()
 const loading = ref(false)
 const loadError = ref('')
 const messages = ref<ChatMessage[]>([])
+const historyCursor = ref<string>()
+const loadingHistory = ref(false)
 const input = ref('')
 const generating = ref(false)
+const activeGeneration = ref<string>()
+const stopping = ref(false)
 const generationError = ref('')
 const deploying = ref(false)
 const deployOpen = ref(false)
@@ -45,12 +53,12 @@ const messageList = ref<HTMLElement>()
 const nearBottom = ref(true)
 const isOwner = computed(() => !!app.value?.userId && app.value.userId === store.user?.id)
 const canEdit = computed(() => isOwner.value || store.isAdmin)
+const author = computed(() => (isOwner.value ? store.user : app.value?.user))
 const previewUrl = computed(() => (app.value ? getPreviewUrl(app.value) : ''))
 const iframeUrl = computed(() =>
   previewReady.value && previewUrl.value ? `${previewUrl.value}?v=${previewVersion.value}` : '',
 )
 const deployUrl = computed(() => httpUrl(app.value?.deployUrl))
-let sessionKey = ''
 let requestId = 0
 let generationId = 0
 let generationController: AbortController | undefined
@@ -58,25 +66,50 @@ let previewController: AbortController | undefined
 let previewTimer: ReturnType<typeof setTimeout> | undefined
 let scrollFrame = 0
 
-function persistMessages() {
-  if (sessionKey) writeSession(sessionKey, JSON.stringify(messages.value))
+async function fetchHistory(appId: string, lastId?: string) {
+  const { data } = await chatHistoryControllerListAppHistory({ appId, lastId })
+  const page = unwrap(data)
+  // 后端按时间和 ID 倒序返回，反转后保留同一时间内的写入顺序。
+  const records = [...(page.records || [])].reverse()
+  records.sort((a, b) => (a.createTime || '').localeCompare(b.createTime || ''))
+  const history = records.flatMap<ChatMessage>((record) =>
+    record.id
+      ? [
+          {
+            id: record.id,
+            role: record.messageType === 'user' ? 'user' : 'assistant',
+            content: record.message || '',
+            status: record.messageType === 'error' ? 'error' : 'complete',
+          },
+        ]
+      : [],
+  )
+  return { history, nextCursor: page.hasMore ? page.nextCursor : undefined }
 }
-function restoreMessages() {
+async function loadMoreHistory() {
+  const id = app.value?.id
+  const lastId = historyCursor.value
+  if (!id || !lastId || loadingHistory.value) return
+  const current = requestId
+  loadingHistory.value = true
   try {
-    const saved: unknown = JSON.parse(readSession(sessionKey) || '[]')
-    if (!Array.isArray(saved)) return
-    messages.value = saved
-      .filter(
-        (item): item is ChatMessage =>
-          item &&
-          typeof item.id === 'string' &&
-          ['user', 'assistant'].includes(item.role) &&
-          typeof item.content === 'string' &&
-          ['complete', 'streaming', 'error', 'stopped'].includes(item.status),
-      )
-      .map((item) => ({ ...item, status: item.status === 'streaming' ? 'stopped' : item.status }))
-  } catch {
-    messages.value = []
+    const { history, nextCursor } = await fetchHistory(id, lastId)
+    if (current !== requestId) return
+    const element = messageList.value
+    const height = element?.scrollHeight ?? 0
+    const top = element?.scrollTop ?? 0
+    const existingIds = new Set(messages.value.map((item) => item.id))
+    messages.value = [...history.filter((item) => !existingIds.has(item.id)), ...messages.value]
+    historyCursor.value = nextCursor === lastId ? undefined : nextCursor
+    await nextTick()
+    if (current === requestId && element) {
+      element.scrollTop = top + element.scrollHeight - height
+      onScroll()
+    }
+  } catch (error) {
+    if (current === requestId) showError(error)
+  } finally {
+    if (current === requestId) loadingHistory.value = false
   }
 }
 function onScroll() {
@@ -148,12 +181,14 @@ function onPreviewError() {
 }
 async function loadApp() {
   const current = ++requestId
-  cancelGeneration()
+  disconnectGeneration()
   previewController?.abort()
   previewController = undefined
   clearTimeout(previewTimer)
   app.value = undefined
   messages.value = []
+  historyCursor.value = undefined
+  loadingHistory.value = false
   input.value = ''
   loadError.value = ''
   generationError.value = ''
@@ -162,9 +197,13 @@ async function loadApp() {
   hasGeneratedCode.value = false
   previewLoading.value = false
   checkingPreview.value = false
-  sessionKey = ''
+  activeTab.value = 'chat'
+  nearBottom.value = true
+  cancelAnimationFrame(scrollFrame)
+  scrollFrame = 0
   const id = String(route.params.id || '')
   if (!/^[1-9]\d*$/.test(id)) {
+    loading.value = false
     loadError.value = '无效的应用 ID'
     return
   }
@@ -174,23 +213,26 @@ async function loadApp() {
     const result = unwrap(data)
     if (current !== requestId) return
     app.value = result
-    sessionKey = `app:chat:${store.user?.id}:${id}`
-    restoreMessages()
-    const lastReply = [...messages.value].reverse().find((item) => item.role === 'assistant')
-    hasGeneratedCode.value = lastReply?.status === 'complete' || !!result.deployKey
-    const autoGenerate = route.query.generate === '1'
-    if (autoGenerate) {
-      const query = { ...route.query }
-      delete query.generate
-      await router.replace({ path: route.path, query, hash: route.hash })
+    if (canEdit.value) {
+      const { history, nextCursor } = await fetchHistory(id)
+      if (current !== requestId) return
+      messages.value = history
+      historyCursor.value = nextCursor
     }
-    if (current !== requestId) return
+    hasGeneratedCode.value =
+      !!result.deployKey ||
+      messages.value.some((item) => item.role === 'assistant' && item.status === 'complete')
     loading.value = false
     await nextTick()
+    if (current !== requestId) return
     scrollToBottom(true)
-    if (autoGenerate && isOwner.value && result.initPrompt && !messages.value.length) {
-      void sendMessage(result.initPrompt)
-    } else {
+    const last = messages.value[messages.value.length - 1]
+    if (isOwner.value && result.initPrompt?.trim() && !messages.value.length) {
+      void sendMessage(result.initPrompt, true)
+    } else if (isOwner.value && last?.role === 'user') {
+      void streamGeneration(id, undefined, true)
+    } else if (messages.value.length >= 2 || hasGeneratedCode.value || !canEdit.value) {
+      if (isOwner.value && last?.status === 'error') generationError.value = last.content
       void checkPreview()
     }
   } catch (error) {
@@ -199,18 +241,30 @@ async function loadApp() {
     if (current === requestId) loading.value = false
   }
 }
-function cancelGeneration() {
+function disconnectGeneration() {
   generationId++
   generationController?.abort()
   generationController = undefined
-  for (const item of messages.value) if (item.status === 'streaming') item.status = 'stopped'
-  persistMessages()
+  activeGeneration.value = undefined
+  stopping.value = false
   generating.value = false
 }
-async function sendMessage(content = input.value) {
+async function sendMessage(content = input.value, initial = false) {
   const text = content.trim()
   if (!text || !app.value?.id || !isOwner.value || generating.value || deploying.value) return
   const id = app.value.id
+  input.value = ''
+  activeTab.value = 'chat'
+  messages.value.push({
+    id: `${Date.now()}-${generationId + 1}-user`,
+    role: 'user',
+    content: text,
+    status: 'complete',
+  })
+  await streamGeneration(id, initial ? undefined : text)
+}
+
+async function streamGeneration(id: string, text?: string, reconnect = false) {
   const current = ++generationId
   generationController = new AbortController()
   const signal = generationController.signal
@@ -225,28 +279,46 @@ async function sendMessage(content = input.value) {
   clearTimeout(previewTimer)
   generating.value = true
   generationError.value = ''
-  input.value = ''
-  activeTab.value = 'chat'
-  const stamp = `${Date.now()}-${current}`
-  messages.value.push({ id: `${stamp}-user`, role: 'user', content: text, status: 'complete' })
   messages.value.push({
-    id: `${stamp}-assistant`,
+    id: `${Date.now()}-${current}-assistant`,
     role: 'assistant',
     content: '',
     status: 'streaming',
   })
   // 使用响应式对象，保证每个 SSE 分片都立即显示。
   const reply = messages.value[messages.value.length - 1]!
-  persistMessages()
   await nextTick()
+  if (current !== generationId) return
   scrollToBottom(true)
   try {
-    await generateApp(id, text, signal, (chunk) => {
+    const onChunk = (chunk: string) => {
       if (current !== generationId) return
       reply.content += chunk
       scrollToBottom()
-    })
+    }
+    const onStarted = (turnId: string) => {
+      if (current === generationId) activeGeneration.value = turnId
+    }
+    const outcome = reconnect
+      ? await watchAppGeneration(id, signal, onChunk, onStarted)
+      : await generateApp(id, text, signal, onChunk, onStarted)
     if (current !== generationId) return
+    if (outcome === 'idle') {
+      // 任务可能在首次查询历史和重新连接之间结束。
+      messages.value = messages.value.filter((item) => item.id !== reply.id)
+      const { history } = await fetchHistory(id)
+      if (current !== generationId) return
+      const existingIds = new Set(messages.value.map((item) => item.id))
+      messages.value.push(...history.filter((item) => !existingIds.has(item.id)))
+      hasGeneratedCode.value =
+        !!app.value?.deployKey ||
+        messages.value.some((item) => item.role === 'assistant' && item.status === 'complete')
+      const last = history[history.length - 1]
+      if (last?.status === 'error') generationError.value = last.content
+      generating.value = false
+      if (messages.value.length >= 2 || hasGeneratedCode.value) void checkPreview()
+      return
+    }
     reply.status = 'complete'
     hasGeneratedCode.value = true
     generating.value = false
@@ -255,8 +327,10 @@ async function sendMessage(content = input.value) {
     message.success('网站代码已生成，可以部署了')
   } catch (error) {
     if (current !== generationId) return
-    if (signal.aborted) reply.status = 'stopped'
-    else {
+    if (error instanceof GenerationStoppedError) {
+      reply.status = 'stopped'
+      generationError.value = '已停止生成，可以重新发送继续创作。'
+    } else {
       reply.status = 'error'
       generationError.value = errorMessage(error)
       showError(error)
@@ -265,14 +339,24 @@ async function sendMessage(content = input.value) {
     if (current === generationId) {
       generating.value = false
       generationController = undefined
-      persistMessages()
+      activeGeneration.value = undefined
       scrollToBottom()
     }
   }
 }
-function stopGeneration() {
-  cancelGeneration()
-  generationError.value = '已停止生成，本次文件可能尚未保存，可以重新发送继续创作。'
+async function stopGeneration() {
+  const id = app.value?.id
+  const turnId = activeGeneration.value
+  if (!id || !turnId || stopping.value) return
+  const current = generationId
+  stopping.value = true
+  try {
+    await stopAppGeneration(id, turnId)
+  } catch (error) {
+    if (current === generationId) showError(error)
+  } finally {
+    if (current === generationId) stopping.value = false
+  }
 }
 function retryGeneration() {
   const last = [...messages.value].reverse().find((item) => item.role === 'user')
@@ -325,7 +409,7 @@ async function copyText(value: string) {
 watch(() => route.params.id, loadApp, { immediate: true })
 onBeforeUnmount(() => {
   requestId++
-  cancelGeneration()
+  disconnectGeneration()
   previewController?.abort()
   clearTimeout(previewTimer)
   cancelAnimationFrame(scrollFrame)
@@ -400,6 +484,11 @@ onBeforeUnmount(() => {
             ><span class="live-label"><i></i>{{ generating ? '生成中' : '准备就绪' }}</span>
           </div>
           <div ref="messageList" class="message-list" @scroll="onScroll">
+            <div v-if="historyCursor" class="history-pagination">
+              <a-button type="link" :loading="loadingHistory" @click="loadMoreHistory">
+                加载更多
+              </a-button>
+            </div>
             <div v-if="!messages.length" class="conversation-welcome">
               <div class="welcome-symbol"><AppIcon name="sparkle" :size="26" /></div>
               <h2>{{ isOwner ? '从你的想法开始' : '探索这个创意' }}</h2>
@@ -412,8 +501,8 @@ onBeforeUnmount(() => {
               </p>
               <blockquote v-if="app.initPrompt">{{ app.initPrompt }}</blockquote>
               <a-button
-                v-if="isOwner && !previewReady && !checkingPreview"
-                @click="sendMessage(app.initPrompt)"
+                v-if="isOwner && app.initPrompt && !previewReady && !checkingPreview"
+                @click="sendMessage(app.initPrompt, true)"
                 >使用初始想法生成</a-button
               >
             </div>
@@ -428,12 +517,16 @@ onBeforeUnmount(() => {
               </div>
               <UserAvatar
                 v-else
-                :src="store.user?.userAvatar"
-                :name="store.user?.userName || '我'"
+                :src="author?.userAvatar"
+                :name="author?.userName || '用户'"
                 :size="28"
               />
               <div class="message-body">
-                <div class="message-author">{{ item.role === 'user' ? '你' : '冰欲 AI' }}</div>
+                <div class="message-author">
+                  {{
+                    item.role === 'user' ? (isOwner ? '你' : author?.userName || '用户') : '冰欲 AI'
+                  }}
+                </div>
                 <div class="message-content">
                   <ChatMessageContent
                     v-if="item.role === 'assistant' && item.content"
@@ -499,7 +592,12 @@ onBeforeUnmount(() => {
                 <span>{{
                   generating ? '正在生成，请稍候…' : 'Enter 发送 · Shift + Enter 换行'
                 }}</span
-                ><a-button v-if="generating" class="stop-button" @click="stopGeneration"
+                ><a-button
+                  v-if="generating"
+                  class="stop-button"
+                  :disabled="!activeGeneration"
+                  :loading="stopping"
+                  @click="stopGeneration"
                   ><AppIcon name="stop" :size="14" />停止</a-button
                 ><a-button
                   v-else
@@ -516,7 +614,6 @@ onBeforeUnmount(() => {
             <div v-else class="readonly-note">
               这是其他创作者的应用，仅创建者可以对话生成和部署。
             </div>
-            <p class="history-note">对话记录仅在当前浏览器标签页保留</p>
           </div>
         </section>
         <section
@@ -778,10 +875,15 @@ onBeforeUnmount(() => {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  overflow-anchor: none;
   padding: 25px 22px;
   overscroll-behavior: contain;
   scrollbar-width: thin;
   scrollbar-color: #dde5df transparent;
+}
+.history-pagination {
+  margin: -12px 0 14px;
+  text-align: center;
 }
 .chat-message {
   display: flex;
@@ -911,12 +1013,6 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 5px;
   font-size: 12px;
-}
-.history-note {
-  margin: 8px 0 0;
-  color: #b2bbb5;
-  font-size: 10px;
-  text-align: center;
 }
 .generation-error {
   margin-bottom: 10px;

@@ -5,6 +5,16 @@
 
 ## 1. 启动后端
 
+在项目根目录将 `.env.example` 复制为 `.env`，填写 `BYU_MYSQL_PASSWORD` 和 `BYU_REDIS_PASSWORD`，再启动数据库容器。
+
+```powershell
+docker compose up -d --wait
+```
+
+本机 MySQL 使用 `127.0.0.1:3312` 和应用账号 `byu_app`，Redis 使用 `127.0.0.1:6379`。Spring Boot 从同一个 `.env` 读取端口和密码。请让 IDEA 的工作目录指向项目根目录，并移除旧的 `application-local.yml` 数据源覆盖。Compose 首次启动时创建 MySQL 表。MySQL 和 Redis 使用各自的持久化卷，Redis 开启 AOF。
+
+登录会话由 Spring Session 存在 Redis 的 `byu:session` 命名空间。默认空闲 30 分钟过期，访问需要登录的接口会刷新有效期，退出登录会立即删除会话。可在 `.env` 中设置 `BYU_SESSION_TIMEOUT`（例如 `45m`）并重启后端来调整新会话的有效期。首次切换到 Redis 会话后，原有登录需要重新登录。
+
 在项目根目录使用 JDK 21 启动应用：
 
 ```powershell

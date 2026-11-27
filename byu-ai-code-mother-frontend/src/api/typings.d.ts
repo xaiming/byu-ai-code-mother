@@ -112,6 +112,12 @@ declare namespace API {
     message?: string
   }
 
+  type BaseResponseChatHistoryPageVO = {
+    code?: number
+    data?: ChatHistoryPageVO
+    message?: string
+  }
+
   type BaseResponseLoginUserVO = {
     code?: number
     data?: LoginUserVO
@@ -136,6 +142,12 @@ declare namespace API {
     message?: string
   }
 
+  type BaseResponsePageChatHistoryVO = {
+    code?: number
+    data?: PageChatHistoryVO
+    message?: string
+  }
+
   type BaseResponsePageUserVO = {
     code?: number
     data?: PageUserVO
@@ -152,6 +164,34 @@ declare namespace API {
     code?: number
     data?: UserVO
     message?: string
+  }
+
+  type ChatHistoryAdminQueryRequest = {
+    pageNum?: number
+    pageSize?: number
+    appId?: string
+    userId?: string
+    messageType?: string
+  }
+
+  type ChatHistoryControllerListAppHistoryParams = {
+    appId: string
+    lastId?: string
+  }
+
+  type ChatHistoryPageVO = {
+    records?: ChatHistoryVO[]
+    hasMore?: boolean
+    nextCursor?: string
+  }
+
+  type ChatHistoryVO = {
+    id?: string
+    appId?: string
+    userId?: string
+    messageType?: string
+    message?: string
+    createTime?: string
   }
 
   type DeleteRequest = {
@@ -180,6 +220,15 @@ declare namespace API {
 
   type PageAppVO = {
     records?: AppVO[]
+    pageNumber?: string
+    pageSize?: string
+    totalPage?: string
+    totalRow?: string
+    optimizeCountQuery?: boolean
+  }
+
+  type PageChatHistoryVO = {
+    records?: ChatHistoryVO[]
     pageNumber?: string
     pageSize?: string
     totalPage?: string

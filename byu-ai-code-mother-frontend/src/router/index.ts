@@ -47,6 +47,12 @@ const router = createRouter({
       component: () => import('@/pages/admin/AppManagePage.vue'),
       meta: { access: ACCESS_ENUM.ADMIN },
     },
+    {
+      path: '/admin/chatHistoryManage',
+      name: '对话管理',
+      component: () => import('@/pages/admin/ChatHistoryManagePage.vue'),
+      meta: { access: ACCESS_ENUM.ADMIN },
+    },
     { path: '/403', component: () => import('@/pages/ForbiddenPage.vue') },
     { path: '/access-error', component: () => import('@/pages/AccessErrorPage.vue') },
   ],

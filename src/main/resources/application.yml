@@ -1,4 +1,6 @@
 spring:
+  config:
+    import: "optional:file:./.env[.properties]"
   mvc:
     async:
       request-timeout: 300000
@@ -9,9 +11,22 @@ spring:
   # DataSource Config
   datasource:
     driver-class-name: com.mysql.cj.jdbc.Driver
-    url: jdbc:mysql://localhost:3306/byu-ai-code-mother
-    username: root
-    password: xmz725
+    url: jdbc:mysql://127.0.0.1:${BYU_MYSQL_PORT:3312}/byu-ai-code-mother
+    username: byu_app
+    password: ${BYU_MYSQL_PASSWORD:}
+  data:
+    redis:
+      host: 127.0.0.1
+      port: ${BYU_REDIS_PORT:6379}
+      password: ${BYU_REDIS_PASSWORD:}
+      connect-timeout: 1s
+      timeout: 1s
+      ttl: ${BYU_CHAT_MEMORY_TTL:604800}
+  session:
+    timeout: ${BYU_SESSION_TIMEOUT:30m}
+    data:
+      redis:
+        namespace: byu:session
 app:
   deployment:
     publish-root: ${APP_DEPLOY_ROOT:${user.dir}/tmp/code_deploy}
@@ -22,6 +37,9 @@ server:
   port: 8123
   servlet:
     context-path: /api
+    session:
+      cookie:
+        name: JSESSIONID
 
 
 # springdoc-openapi????
