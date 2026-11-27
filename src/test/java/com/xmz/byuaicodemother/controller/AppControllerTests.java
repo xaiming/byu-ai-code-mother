@@ -12,20 +12,26 @@ import com.xmz.byuaicodemother.exception.BusinessException;
 import com.xmz.byuaicodemother.exception.ErrorCode;
 import com.xmz.byuaicodemother.exception.GlobalExceptionHandler;
 import com.xmz.byuaicodemother.mapper.AppMapper;
+import com.xmz.byuaicodemother.mapper.ChatHistoryMapper;
 import com.xmz.byuaicodemother.model.dto.app.AppAdminUpdateRequest;
 import com.xmz.byuaicodemother.model.dto.app.AppQueryRequest;
 import com.xmz.byuaicodemother.model.dto.app.AppUpdateRequest;
 import com.xmz.byuaicodemother.model.entity.App;
+import com.xmz.byuaicodemother.model.entity.ChatHistory;
 import com.xmz.byuaicodemother.model.entity.User;
 import com.xmz.byuaicodemother.model.enums.CodeGenTypeEnum;
+import com.xmz.byuaicodemother.model.enums.ChatHistoryMessageTypeEnum;
 import com.xmz.byuaicodemother.model.vo.AppDeployVO;
 import com.xmz.byuaicodemother.service.AppDeploymentService;
+import com.xmz.byuaicodemother.service.AppService;
 import com.xmz.byuaicodemother.service.impl.AppServiceImpl;
+import com.xmz.byuaicodemother.service.impl.ChatHistoryServiceImpl;
 import com.xmz.byuaicodemother.service.impl.UserServiceImpl;
 import org.apache.ibatis.datasource.unpooled.UnpooledDataSource;
 import org.apache.ibatis.mapping.Environment;
 import org.apache.ibatis.session.SqlSession;
-import org.apache.ibatis.transaction.jdbc.JdbcTransactionFactory;
+import org.mybatis.spring.SqlSessionTemplate;
+import org.mybatis.spring.transaction.SpringManagedTransactionFactory;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -34,13 +40,17 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.aop.aspectj.annotation.AspectJProxyFactory;
+import org.springframework.aop.framework.ProxyFactory;
 import org.springframework.http.MediaType;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.mock.web.MockHttpSession;
 import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import org.springframework.transaction.annotation.AnnotationTransactionAttributeSource;
+import org.springframework.transaction.interceptor.TransactionInterceptor;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 import reactor.core.Disposable;
@@ -50,6 +60,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.time.LocalDateTime;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
@@ -69,6 +80,7 @@ class AppControllerTests {
 
     private SqlSession sqlSession;
     private AppServiceImpl appService;
+    private ChatHistoryServiceImpl chatHistoryService;
     private MockMvc mockMvc;
     private AiCodeGeneratorFacade aiCodeGeneratorFacade;
     private AppDeploymentService appDeploymentService;
@@ -81,12 +93,13 @@ class AppControllerTests {
     void setUp() throws Exception {
         var dataSource = new UnpooledDataSource("org.h2.Driver",
                 "jdbc:h2:mem:" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_UPPER=FALSE", "sa", "");
-        var environment = new Environment("app-test-" + UUID.randomUUID(), new JdbcTransactionFactory(),
+        var environment = new Environment("app-test-" + UUID.randomUUID(), new SpringManagedTransactionFactory(),
                 new FlexDataSource("app-test", dataSource));
         var configuration = new FlexConfiguration(environment);
         // 先初始化全局配置，再注册 Mapper，确保主键生成器可读取配置。
         var sqlSessionFactory = new FlexSqlSessionFactoryBuilder().build(configuration);
         configuration.addMapper(AppMapper.class);
+        configuration.addMapper(ChatHistoryMapper.class);
         sqlSession = sqlSessionFactory.openSession(true);
         try (var statement = sqlSession.getConnection().createStatement()) {
             statement.execute("""
@@ -95,6 +108,15 @@ class AppControllerTests {
                         codeGenType VARCHAR(64), deployKey VARCHAR(64), deployedTime TIMESTAMP,
                         priority INT DEFAULT 0 NOT NULL, userId BIGINT NOT NULL,
                         editTime TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL,
+                        createTime TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL,
+                        updateTime TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL,
+                        isDelete TINYINT DEFAULT 0 NOT NULL
+                    )
+                    """);
+            statement.execute("""
+                    CREATE TABLE chat_history (
+                        id BIGINT AUTO_INCREMENT PRIMARY KEY, message CLOB NOT NULL, messageType VARCHAR(32) NOT NULL,
+                        appId BIGINT NOT NULL, userId BIGINT NOT NULL,
                         createTime TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL,
                         updateTime TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL,
                         isDelete TINYINT DEFAULT 0 NOT NULL
@@ -118,18 +140,32 @@ class AppControllerTests {
         appDeploymentService = spy(new AppDeploymentService());
         ReflectionTestUtils.setField(appDeploymentService, "deploymentProperties", deploymentProperties);
         aiCodeGeneratorFacade = mock(AiCodeGeneratorFacade.class);
-        ReflectionTestUtils.setField(appService, "mapper", sqlSession.getMapper(AppMapper.class));
+        var sessionTemplate = new SqlSessionTemplate(sqlSessionFactory);
+        var appMapper = sessionTemplate.getMapper(AppMapper.class);
+        chatHistoryService = spy(new ChatHistoryServiceImpl());
+        ReflectionTestUtils.setField(chatHistoryService, "mapper", sessionTemplate.getMapper(ChatHistoryMapper.class));
+        ReflectionTestUtils.setField(chatHistoryService, "appMapper", appMapper);
+        ReflectionTestUtils.setField(appService, "mapper", appMapper);
         ReflectionTestUtils.setField(appService, "userService", userService);
         ReflectionTestUtils.setField(appService, "aiCodeGeneratorFacade", aiCodeGeneratorFacade);
         ReflectionTestUtils.setField(appService, "appDeploymentService", appDeploymentService);
+        ReflectionTestUtils.setField(appService, "chatHistoryService", chatHistoryService);
         AppController controller = new AppController();
-        ReflectionTestUtils.setField(controller, "appService", appService);
+        ProxyFactory serviceProxyFactory = new ProxyFactory(appService);
+        serviceProxyFactory.addAdvice(new TransactionInterceptor(
+                new DataSourceTransactionManager(environment.getDataSource()), new AnnotationTransactionAttributeSource()));
+        ReflectionTestUtils.setField(controller, "appService", (AppService) serviceProxyFactory.getProxy());
         ReflectionTestUtils.setField(controller, "userService", userService);
+        ChatHistoryController historyController = new ChatHistoryController();
+        ReflectionTestUtils.setField(historyController, "chatHistoryService", chatHistoryService);
+        ReflectionTestUtils.setField(historyController, "userService", userService);
         AuthInterceptor authInterceptor = new AuthInterceptor();
         ReflectionTestUtils.setField(authInterceptor, "userService", userService);
         AspectJProxyFactory proxyFactory = new AspectJProxyFactory(controller);
         proxyFactory.addAspect(authInterceptor);
-        mockMvc = MockMvcBuilders.standaloneSetup((AppController) proxyFactory.getProxy())
+        AspectJProxyFactory historyProxyFactory = new AspectJProxyFactory(historyController);
+        historyProxyFactory.addAspect(authInterceptor);
+        mockMvc = MockMvcBuilders.standaloneSetup(proxyFactory.getProxy(), historyProxyFactory.getProxy())
                 .setControllerAdvice(new GlobalExceptionHandler()).build();
         appService.save(App.builder().id(10L).appName("我的应用").initPrompt("制作个人网站")
                 .userId(1L).codeGenType("multi_file").priority(0).build());
@@ -431,6 +467,126 @@ class AppControllerTests {
         assertCode(ErrorCode.SYSTEM_ERROR, error);
     }
 
+    @Test
+    void generationPersistsUserBeforeModelAndCompleteReplyBeforeDone() throws Exception {
+        when(aiCodeGeneratorFacade.generateAndSaveCodeStream("制作个人网站", CodeGenTypeEnum.MULTI_FILE, 10L))
+                .thenAnswer(invocation -> {
+                    var stored = chatHistoryService.list();
+                    assertEquals(1, stored.size());
+                    assertEquals("user", stored.getFirst().getMessageType());
+                    assertEquals("制作个人网站", stored.getFirst().getMessage());
+                    return Flux.just("  页面", "\n", "代码  ");
+                });
+
+        assertTrue(callGeneration("10", null, 1L).getContentAsString(StandardCharsets.UTF_8).contains("event:done"));
+        JsonNode history = callHistory(10L, null, 1L).path("data").path("records");
+        assertEquals(2, history.size());
+        assertEquals("ai", history.get(0).path("messageType").asText());
+        assertEquals("  页面\n代码  ", history.get(0).path("message").asText());
+        assertEquals("user", history.get(1).path("messageType").asText());
+
+        String repeated = callGeneration("10", null, 1L).getContentAsString(StandardCharsets.UTF_8);
+        assertTrue(repeated.contains("event:error"));
+        assertFalse(repeated.contains("event:done"));
+        assertEquals(2, chatHistoryService.count());
+        verify(aiCodeGeneratorFacade, times(1))
+                .generateAndSaveCodeStream("制作个人网站", CodeGenTypeEnum.MULTI_FILE, 10L);
+    }
+
+    @Test
+    void generationPersistsFailureAndCancellationWithoutSavingPartialReply() throws Exception {
+        when(aiCodeGeneratorFacade.generateAndSaveCodeStream(eq("失败请求"), any(), eq(10L)))
+                .thenReturn(Flux.concat(Flux.just("部分内容"), Flux.error(new IllegalStateException("internal-secret"))));
+        when(aiCodeGeneratorFacade.generateAndSaveCodeStream(eq("取消请求"), any(), eq(10L)))
+                .thenReturn(Flux.never());
+
+        assertTrue(callGeneration("10", "失败请求", 1L).getContentAsString(StandardCharsets.UTF_8).contains("event:error"));
+        appService.chatToGenCode(10L, "取消请求", User.builder().id(1L).build()).subscribe().dispose();
+
+        JsonNode history = callHistory(10L, null, 1L).path("data").path("records");
+        assertEquals(4, history.size());
+        assertEquals("error", history.get(0).path("messageType").asText());
+        assertEquals("生成已中断", history.get(0).path("message").asText());
+        assertEquals("取消请求", history.get(1).path("message").asText());
+        assertEquals("error", history.get(2).path("messageType").asText());
+        assertEquals("应用生成失败，请稍后重试", history.get(2).path("message").asText());
+        assertEquals("失败请求", history.get(3).path("message").asText());
+    }
+
+    @Test
+    void appHistoryCursorKeepsTiesStableAndRejectsOtherAppCursors() throws Exception {
+        LocalDateTime now = LocalDateTime.of(2026, 11, 27, 9, 30);
+        for (long id = 100; id < 112; id++) {
+            saveHistory(id, 10L, 1L, now, 0);
+        }
+        saveHistory(999L, 10L, 1L, now.minusHours(1), 0);
+        saveHistory(112L, 20L, 2L, now, 0);
+        saveHistory(113L, 10L, 1L, now, 1);
+
+        assertCode(ErrorCode.NOT_LOGIN_ERROR, callHistory(10L, null, null));
+        assertCode(ErrorCode.NO_AUTH_ERROR, callHistory(10L, null, 2L));
+        assertCode(ErrorCode.PARAMS_ERROR, callHistory(10L, 112L, 1L));
+        JsonNode first = callHistory(10L, null, 1L).path("data");
+        assertEquals(first, callHistory(10L, null, 3L).path("data"));
+        assertEquals(10, first.path("records").size());
+        assertEquals(111, first.path("records").get(0).path("id").asLong());
+        assertTrue(first.path("hasMore").asBoolean());
+        assertEquals(102, first.path("nextCursor").asLong());
+
+        saveHistory(114L, 10L, 1L, now.plusSeconds(1), 0);
+        JsonNode next = callHistory(10L, 102L, 1L).path("data");
+        assertEquals(3, next.path("records").size());
+        assertEquals(101, next.path("records").get(0).path("id").asLong());
+        assertEquals(100, next.path("records").get(1).path("id").asLong());
+        assertEquals(999, next.path("records").get(2).path("id").asLong());
+        assertFalse(next.path("hasMore").asBoolean());
+        assertTrue(next.path("nextCursor").isNull());
+    }
+
+    @Test
+    void adminListsAllAppsByNewestAndCanFilterMessageType() throws Exception {
+        LocalDateTime now = LocalDateTime.of(2026, 11, 27, 9, 30);
+        saveHistory(110L, 10L, 1L, now.minusSeconds(1), 0);
+        saveHistory(100L, 20L, 2L, now, 0);
+        chatHistoryService.addMessage(10L, 1L, ChatHistoryMessageTypeEnum.ERROR, "生成失败");
+        String route = "/chatHistory/admin/list/page";
+        assertCode(ErrorCode.NO_AUTH_ERROR, callApi(post(route), "{}", 1L));
+        JsonNode all = callApi(post(route), "{\"pageSize\":2}", 3L).path("data");
+        assertEquals(3, all.path("totalRow").asInt());
+        assertEquals("error", all.path("records").get(0).path("messageType").asText());
+        assertEquals(20, all.path("records").get(1).path("appId").asLong());
+        JsonNode errors = callApi(post(route), "{\"appId\":10,\"messageType\":\"error\"}", 3L).path("data");
+        assertEquals(1, errors.path("totalRow").asInt());
+        assertEquals("生成失败", errors.path("records").get(0).path("message").asText());
+    }
+
+    @Test
+    void bothAppDeleteRoutesRemoveOnlyTheirOwnHistory() throws Exception {
+        LocalDateTime now = LocalDateTime.now();
+        saveHistory(100L, 10L, 1L, now, 0);
+        saveHistory(101L, 10L, 1L, now, 1);
+        saveHistory(102L, 20L, 2L, now, 0);
+
+        assertEquals(0, call("/delete", "{\"id\":10}", 1L).path("code").asInt());
+        assertEquals(List.of(102L), chatHistoryService.list().stream().map(ChatHistory::getId).toList());
+        assertCode(ErrorCode.NOT_FOUND_ERROR, callHistory(10L, null, 3L));
+        assertEquals(0, call("/admin/delete", "{\"id\":20}", 3L).path("code").asInt());
+        assertEquals(0, chatHistoryService.count());
+    }
+
+    @Test
+    void appDeleteRollsBackWhenHistoryCleanupFails() throws Exception {
+        saveHistory(100L, 10L, 1L, LocalDateTime.now(), 0);
+        doAnswer(invocation -> {
+            invocation.callRealMethod();
+            throw new IllegalStateException("模拟删除历史失败");
+        }).when(chatHistoryService).deleteByAppId(10L);
+
+        assertCode(ErrorCode.SYSTEM_ERROR, call("/delete", "{\"id\":10}", 1L));
+        assertNotNull(appService.getById(10L));
+        assertNotNull(chatHistoryService.getById(100L));
+    }
+
     @ParameterizedTest
     @CsvSource({"10,,40100", "10,2,40101", "10,3,40101", "999,1,40400", "0,1,40000", ",1,40000"})
     void generationRejectsUnauthenticatedUnauthorizedAndInvalidApps(String appId, Long userId, int code) throws Exception {
@@ -449,7 +605,7 @@ class AppControllerTests {
         appService.updateById(App.builder().id(10L).codeGenType("unsupported").build());
         User owner = User.builder().id(1L).build();
         assertEquals(ErrorCode.PARAMS_ERROR.getCode(), assertThrows(BusinessException.class,
-                () -> appService.chatToGenCode(10L, "修改", owner)).getCode());
+                () -> appService.chatToGenCode(10L, "修改", owner).blockLast(Duration.ofSeconds(5))).getCode());
         verifyNoInteractions(aiCodeGeneratorFacade);
     }
 
@@ -457,7 +613,7 @@ class AppControllerTests {
     void generationRejectsOverlapAndReleasesAppAfterCancellationAndFailure() {
         User owner = User.builder().id(1L).build();
         when(aiCodeGeneratorFacade.generateAndSaveCodeStream(anyString(), any(), eq(10L))).thenReturn(Flux.never());
-        Flux<String> stream = appService.chatToGenCode(10L, null, owner);
+        Flux<String> stream = appService.chatToGenCode(10L, "修改页面", owner);
         verifyNoInteractions(aiCodeGeneratorFacade);
         Disposable active = stream.subscribe();
         try {
@@ -629,7 +785,11 @@ class AppControllerTests {
     }
 
     private JsonNode call(String path, String body, Long userId) throws Exception {
-        MockHttpServletRequestBuilder request = post("/app" + path).contentType(MediaType.APPLICATION_JSON).content(body);
+        return callApi(post("/app" + path), body, userId);
+    }
+
+    private JsonNode callApi(MockHttpServletRequestBuilder request, String body, Long userId) throws Exception {
+        request.contentType(MediaType.APPLICATION_JSON).content(body);
         if (userId != null) {
             MockHttpSession session = new MockHttpSession();
             session.setAttribute(UserConstant.USER_LOGIN_STATE, User.builder().id(userId).build());
@@ -638,6 +798,19 @@ class AppControllerTests {
         var response = mockMvc.perform(request).andReturn().getResponse();
         assertEquals(200, response.getStatus(), response.getContentAsString());
         return jsonMapper.readTree(response.getContentAsString());
+    }
+
+    private JsonNode callHistory(long appId, Long lastId, Long userId) throws Exception {
+        MockHttpServletRequestBuilder request = get("/chatHistory/app/{appId}", appId);
+        if (lastId != null) {
+            request.param("lastId", lastId.toString());
+        }
+        return callApi(request, "", userId);
+    }
+
+    private void saveHistory(long id, long appId, long userId, LocalDateTime createTime, int isDelete) {
+        assertTrue(chatHistoryService.save(ChatHistory.builder().id(id).appId(appId).userId(userId)
+                .messageType("user").message("消息 " + id).createTime(createTime).isDelete(isDelete).build()));
     }
 
     private MockHttpServletResponse callGeneration(String appId, String message, Long userId) throws Exception {

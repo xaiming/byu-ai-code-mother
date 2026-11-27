@@ -20,16 +20,21 @@ import com.xmz.byuaicodemother.model.dto.app.AppQueryRequest;
 import com.xmz.byuaicodemother.model.dto.app.AppUpdateRequest;
 import com.xmz.byuaicodemother.model.entity.App;
 import com.xmz.byuaicodemother.model.entity.User;
+import com.xmz.byuaicodemother.model.enums.ChatHistoryMessageTypeEnum;
 import com.xmz.byuaicodemother.model.enums.CodeGenTypeEnum;
 import com.xmz.byuaicodemother.model.vo.AppVO;
 import com.xmz.byuaicodemother.model.vo.AppDeployVO;
 import com.xmz.byuaicodemother.model.vo.UserVO;
 import com.xmz.byuaicodemother.service.AppService;
 import com.xmz.byuaicodemother.service.AppDeploymentService;
+import com.xmz.byuaicodemother.service.ChatHistoryService;
 import com.xmz.byuaicodemother.service.UserService;
 import jakarta.annotation.Resource;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import reactor.core.publisher.Flux;
 
 import java.time.LocalDateTime;
@@ -66,8 +71,11 @@ public class AppServiceImpl extends ServiceImpl<AppMapper, App> implements AppSe
     @Resource
     private AppDeploymentService appDeploymentService;
 
+    @Resource
+    private ChatHistoryService chatHistoryService;
+
     /**
-     * 当前进程内，生成与部署共用同一套应用互斥控制。
+     * 当前进程内，生成、部署和删除共用应用级互斥。
      */
     private final Set<Long> activeAppOperations = ConcurrentHashMap.newKeySet();
 
@@ -91,26 +99,94 @@ public class AppServiceImpl extends ServiceImpl<AppMapper, App> implements AppSe
     @Override
     public Flux<String> chatToGenCode(Long appId, String message, User loginUser) {
         validLoginUser(loginUser);
-        App app = getExistingApp(appId);
-        ThrowUtils.throwIf(!loginUser.getId().equals(app.getUserId()), ErrorCode.NO_AUTH_ERROR, "只能生成自己的应用");
-        CodeGenTypeEnum codeGenType = CodeGenTypeEnum.getEnumByValue(app.getCodeGenType());
-        ThrowUtils.throwIf(codeGenType == null, ErrorCode.PARAMS_ERROR, "应用代码生成类型不合法");
-        String userMessage = StrUtil.isBlank(message) ? app.getInitPrompt() : message;
-        ThrowUtils.throwIf(StrUtil.isBlank(userMessage), ErrorCode.PARAMS_ERROR, "提示词不能为空");
-        return Flux.defer(() -> {
-            if (!activeAppOperations.add(appId)) {
-                return Flux.error(new BusinessException(ErrorCode.OPERATION_ERROR, "应用正在生成或部署，请稍后重试"));
+        ThrowUtils.throwIf(appId == null || appId <= 0, ErrorCode.PARAMS_ERROR);
+        Long userId = loginUser.getId();
+        // Flux.using 将一轮对话的准备、生成、收尾绑定到同一次订阅，取消订阅也会执行收尾。
+        return Flux.using(
+                () -> startChatTurn(appId, userId, message),
+                turn -> Flux.defer(() -> aiCodeGeneratorFacade.generateAndSaveCodeStream(turn.message, turn.codeGenType, appId))
+                        // 分片照常发给前端，同时在内存中累积完整回复。
+                        .doOnNext(turn.reply::append)
+                        .doOnComplete(() -> {
+                            // 生成门面在文件保存成功后才完成流，此时才把本轮标记为成功。
+                            ThrowUtils.throwIf(StrUtil.isBlank(turn.reply), ErrorCode.OPERATION_ERROR, "AI 回复为空");
+                            turn.completed = true;
+                        })
+                        .doOnError(error -> {
+                            log.error("应用对话生成失败，appId={}", appId, error);
+                            turn.failureMessage = error instanceof BusinessException
+                                    ? error.getMessage() : "应用生成失败，请稍后重试";
+                        }),
+                turn -> finishChatTurn(appId, userId, turn),
+                // eager = true，先保存对话结果，再通知 Controller 完成或失败。
+                true);
+    }
+
+    /**
+     * 获取当前应用的操作占用并写入用户消息，为本轮生成准备独立状态。
+     */
+    private ChatTurn startChatTurn(Long appId, Long userId, String message) {
+        acquireAppOperation(appId);
+        try {
+            App app = getExistingApp(appId);
+            ThrowUtils.throwIf(!userId.equals(app.getUserId()), ErrorCode.NO_AUTH_ERROR, "只能生成自己的应用");
+            CodeGenTypeEnum codeGenType = CodeGenTypeEnum.getEnumByValue(app.getCodeGenType());
+            ThrowUtils.throwIf(codeGenType == null, ErrorCode.PARAMS_ERROR, "应用代码生成类型不合法");
+            // 省略消息时视为初始化请求。在应用互斥内检查历史，避免两次请求重复初始化。
+            boolean initial = StrUtil.isBlank(message);
+            ThrowUtils.throwIf(initial && chatHistoryService.hasMessages(appId),
+                    ErrorCode.OPERATION_ERROR, "应用已有对话历史，请发送新消息");
+            String userMessage = initial ? app.getInitPrompt() : message;
+            ThrowUtils.throwIf(StrUtil.isBlank(userMessage), ErrorCode.PARAMS_ERROR, "提示词不能为空");
+            chatHistoryService.addMessage(appId, userId, ChatHistoryMessageTypeEnum.USER, userMessage);
+            return new ChatTurn(userMessage, codeGenType);
+        } catch (RuntimeException | Error error) {
+            // 准备失败时尚未交给 Flux.using 管理，需在这里释放占用。
+            activeAppOperations.remove(appId);
+            throw error;
+        }
+    }
+
+    /**
+     * 每轮只保存一种结束结果。取消走默认中断消息，生成失败走 doOnError 记录的原因。
+     */
+    private void finishChatTurn(Long appId, Long userId, ChatTurn turn) {
+        try {
+            if (turn.completed) {
+                chatHistoryService.addMessage(appId, userId, ChatHistoryMessageTypeEnum.AI, turn.reply.toString());
+            } else {
+                chatHistoryService.addMessage(appId, userId, ChatHistoryMessageTypeEnum.ERROR, turn.failureMessage);
             }
-            return Flux.defer(() -> aiCodeGeneratorFacade.generateAndSaveCodeStream(userMessage, codeGenType, appId))
-                    .doFinally(signal -> activeAppOperations.remove(appId));
-        });
+        } catch (RuntimeException error) {
+            log.error("保存对话结果失败，appId={}", appId, error);
+            throw error;
+        } finally {
+            // 成功、失败和取消都要释放占用，避免后续操作一直被拒绝。
+            activeAppOperations.remove(appId);
+        }
+    }
+
+    /**
+     * 一次 SSE 订阅对应一轮对话。不同请求各自累积回复和结束状态。
+     */
+    private static final class ChatTurn {
+        private final String message;
+        private final CodeGenTypeEnum codeGenType;
+        private final StringBuilder reply = new StringBuilder();
+        private boolean completed;
+        private String failureMessage = "生成已中断";
+
+        private ChatTurn(String message, CodeGenTypeEnum codeGenType) {
+            this.message = message;
+            this.codeGenType = codeGenType;
+        }
     }
 
     @Override
     public AppDeployVO deployApp(Long appId, User loginUser) {
         validLoginUser(loginUser);
         ThrowUtils.throwIf(appId == null || appId <= 0, ErrorCode.PARAMS_ERROR);
-        ThrowUtils.throwIf(!activeAppOperations.add(appId), ErrorCode.OPERATION_ERROR, "应用正在生成或部署，请稍后重试");
+        acquireAppOperation(appId);
         AppDeploymentService.Publication publication = null;
         try {
             // 在获取互斥后重新读取部署信息，连续部署时复用最新的 deployKey。
@@ -165,13 +241,12 @@ public class AppServiceImpl extends ServiceImpl<AppMapper, App> implements AppSe
     }
 
     @Override
+    @Transactional
     public boolean deleteApp(Long id, User loginUser) {
         validLoginUser(loginUser);
         App app = getExistingApp(id);
         ThrowUtils.throwIf(!loginUser.getId().equals(app.getUserId()), ErrorCode.NO_AUTH_ERROR);
-        boolean result = this.removeById(id);
-        ThrowUtils.throwIf(!result, ErrorCode.OPERATION_ERROR, "应用删除失败");
-        return result;
+        return deleteAppWithHistory(id);
     }
 
     @Override
@@ -218,12 +293,41 @@ public class AppServiceImpl extends ServiceImpl<AppMapper, App> implements AppSe
     }
 
     @Override
+    @Transactional
     public boolean deleteAppByAdmin(Long id, User loginUser) {
         validAdminUser(loginUser);
         getExistingApp(id);
-        boolean result = this.removeById(id);
-        ThrowUtils.throwIf(!result, ErrorCode.OPERATION_ERROR, "应用删除失败");
-        return result;
+        return deleteAppWithHistory(id);
+    }
+
+    private boolean deleteAppWithHistory(Long id) {
+        // 与生成共用同一个 appId 的占用，防止删除历史期间生成流程继续写入。
+        acquireAppOperation(id);
+        boolean transactionActive = TransactionSynchronizationManager.isSynchronizationActive();
+        try {
+            if (transactionActive) {
+                // 等应用和历史的删除一起提交或回滚后，再允许同一应用发起生成。
+                TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                    @Override
+                    public void afterCompletion(int status) {
+                        activeAppOperations.remove(id);
+                    }
+                });
+            }
+            // App 使用逻辑删除，聊天记录按 appId 物理删除。外层入口的事务一起提交这两次写入。
+            boolean result = this.removeById(id);
+            ThrowUtils.throwIf(!result, ErrorCode.OPERATION_ERROR, "应用删除失败");
+            chatHistoryService.deleteByAppId(id);
+            return true;
+        } finally {
+            if (!transactionActive) {
+                activeAppOperations.remove(id);
+            }
+        }
+    }
+
+    private void acquireAppOperation(Long appId) {
+        ThrowUtils.throwIf(!activeAppOperations.add(appId), ErrorCode.OPERATION_ERROR, "应用正在生成、部署或删除，请稍后重试");
     }
 
     @Override

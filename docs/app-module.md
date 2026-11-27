@@ -58,7 +58,7 @@
 ## 应用生成
 
 1. 调用 `/add`，提交 `initPrompt` 并取得应用 id。
-2. 对话页调用 `GET /api/app/chat/gen/code?appId=应用id`，省略 `message` 时自动使用数据库中的 `initPrompt`。
+2. 对话页先查询下文的应用对话历史。仅当当前用户是创建者，且首次查询成功并返回空记录时，调用 `GET /api/app/chat/gen/code?appId=应用id`。省略 `message` 时，后端仅在该应用尚无历史的情况下使用数据库中的 `initPrompt`。
 3. 后续修改仍调用该接口，通过 `message` 传入修改要求；后端读取该应用当前的代码作为上下文。
 
 生成服务仅允许创建者调用，代码生成类型以数据库记录为准。
@@ -122,6 +122,40 @@ http://127.0.0.1:8082/{codeGenType}_{appId}/script.js  -> 同目录 script.js
 文本资源按 MIME 类型和 UTF-8 返回，图片等二进制资源原样返回。预览使用 `Cache-Control: no-store`，并关闭 ETag 和基于修改时间的条件响应，后续生成重新读取 HTML、CSS 和 JS。目录列表关闭，隐藏路径及应用目录格式之外的路径不可访问。
 
 Nginx 预览入口允许无凭据跨域 GET / HEAD / OPTIONS，以支持前端预览探测和沙箱内模块脚本的 `Origin: null` 请求；平台 API 采用 CORS 白名单。前端探测使用 `credentials: 'omit'`，独立配置 `VITE_PREVIEW_BASE_URL`，不再使用 `/api/static/`。预览响应包含 CSP `sandbox`，新窗口预览也保持隔离。原 `StaticResourceController` 和对应测试已移除，资源行为改由真实 Nginx HTTP 测试覆盖。
+
+## 对话历史
+
+已有 MySQL 数据库先执行 `sql/migrations/20261127_chat_history.sql`。迁移会保留既有记录，并将消息列扩容为 `MEDIUMTEXT`。
+
+| 方法与路径 | 参数 | 权限与结果 |
+| --- | --- | --- |
+| GET `/api/chatHistory/app/{appId}` | 可选查询参数 `lastId` | 创建者或管理员可用。返回 `records`、`hasMore`、`nextCursor`，每次最多 10 条 |
+| POST `/api/chatHistory/admin/list/page` | JSON，可选 `pageNum`、`pageSize`、`appId`、`userId`、`messageType` | 仅管理员可用。默认查询所有应用的记录，每页默认 10 条、最多 100 条 |
+
+### 进入对话页和加载更早消息
+
+前端接入时先调用应用历史接口。只有创建者成功查到空历史时，才省略 `message` 调用生成接口。已有历史就直接展示。管理后台的全局查询使用独立的页码参数。
+
+两个接口都按创建时间降序返回，时间相同时按消息 ID 降序。假设应用有 12 条同一秒内写入的消息，ID 为 101 到 112：
+
+1. 首次省略 `lastId`，后端取 11 条，返回 112 到 103 这 10 条，并给出 `hasMore: true`、`nextCursor: "103"`。
+2. 向上加载时传 `lastId=103`。后端在同一个应用内查出 103 的时间，再取时间更早或同一时间且 ID 更小的记录。本例返回 102、101，`hasMore` 为 `false`。
+
+例如第一页加载后又写入了 113，第二页仍然从 103 之前查。前端可把每页反转为时间正序后插入列表头部。应用 ID 和消息 ID 在前端保留为字符串。
+
+### 一轮生成如何写入历史
+
+`AppController.chatToGenCode` 取得登录用户，把请求交给 `AppServiceImpl.chatToGenCode`。一次 SSE 订阅对应一个 `ChatTurn`。
+
+1. `startChatTurn` 获取应用占用并校验归属。请求省略消息时，检查应用是否已有历史，再决定是否使用 `initPrompt`。确认消息后，先写入一条 `user` 记录。
+2. `AiCodeGeneratorFacade` 调用模型并保存生成文件。分片一边送给前端，一边追加进本轮的 `StringBuilder`。
+3. `finishChatTurn` 将完整回复写为 `ai`，生成失败或取消则写为 `error`。收尾后释放应用占用。Controller 在成功入库后发送 `done`；断开连接的客户端下次查历史时可看到中断记录。
+
+对话历史供页面展示和管理员查询。模型生成时仍从当前网站文件读取代码作为修改基准。
+
+### 删除应用如何清理历史
+
+普通用户和管理员分别完成权限校验后，都进入 `deleteAppWithHistory`。它用同一个应用 ID 阻止生成和删除同时执行，在事务中先标记应用已删除，再按 `chat_history.appId` 物理删除历史。清理失败会回滚应用的删除标记。提交或回滚结束后，事务回调释放应用占用。
 
 ## 验证
 

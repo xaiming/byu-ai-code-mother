@@ -43,7 +43,7 @@ public class ChatHistory implements Serializable {
     private String message;
 
     /**
-     * user/ai
+     * user / ai / error
      */
     @Column("messageType")
     private String messageType;
@@ -55,7 +55,7 @@ public class ChatHistory implements Serializable {
     private Long appId;
 
     /**
-     * 创建用户id
+     * 本轮生成的发起用户 ID，用户消息、AI 回复和错误记录都使用该 ID。
      */
     @Column("userId")
     private Long userId;
