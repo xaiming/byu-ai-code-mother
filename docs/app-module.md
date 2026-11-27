@@ -109,19 +109,19 @@ source.addEventListener('error', event => {
 
 ## 生成网站预览
 
-`StaticResourceController` 提供无需登录的 GET / HEAD 预览资源入口，服务端 context-path 为 `/api` 时：
+生成文件由 Nginx 直接服务，默认预览端口为 8082，不经过 Java Controller：
 
 ```text
-/api/static/{codeGenType}_{appId}/           -> tmp/code_output/{codeGenType}_{appId}/index.html
-/api/static/{codeGenType}_{appId}/style.css  -> 同目录 style.css
-/api/static/{codeGenType}_{appId}/script.js  -> 同目录 script.js
+http://127.0.0.1:8082/{codeGenType}_{appId}/           -> tmp/code_output/{codeGenType}_{appId}/index.html
+http://127.0.0.1:8082/{codeGenType}_{appId}/style.css  -> 同目录 style.css
+http://127.0.0.1:8082/{codeGenType}_{appId}/script.js  -> 同目录 script.js
 ```
 
-目录尾部的斜杠、显式 `index.html` 和不带斜杠的目录地址均支持；前端和相对资源引用应使用带尾部斜杠的地址。只支持生成器使用的 `html_应用ID`、`multi_file_应用ID` 目录，不存在的文件返回真实 HTTP 404，不包装成成功业务响应。
+在项目根目录运行 `./scripts/Start-LocalNginx.ps1`，将同时提供 8081 发布快照与 8082 生成目录预览。目录默认读取 `index.html`，不带尾部斜杠时由 Nginx 重定向到目录地址；前端预览 URL 保留尾部斜杠，以支持相对资源引用。预览仅匹配生成器使用的 `html_应用ID`、`multi_file_应用ID` 目录，不存在的文件返回真实 HTTP 404。
 
-所有文本资源按正确的 MIME 类型和 UTF-8 返回；文件使用 `Cache-Control: no-store`，后续生成时重新读取 HTML、CSS 和 JS。图片等二进制资源原样返回，不提供目录列表，拒绝路径跳转、隐藏文件以及跨出当前应用目录的符号链接。
+文本资源按 MIME 类型和 UTF-8 返回，图片等二进制资源原样返回。预览使用 `Cache-Control: no-store`，并关闭 ETag 和基于修改时间的条件响应，后续生成重新读取 HTML、CSS 和 JS。目录列表关闭，隐藏路径及应用目录格式之外的路径不可访问。
 
-静态资源单独允许无凭据跨域 GET / HEAD，以支持前端预览探测和沙箱内模块脚本的 `Origin: null` 请求；其余平台接口仍采用原有 CORS 白名单。前端读取预览使用 `credentials: 'omit'`。响应包含 CSP `sandbox`，允许网站脚本和表单运行，但不赋予预览网页平台 API 的同源访问权限；新窗口预览也适用。
+Nginx 预览入口允许无凭据跨域 GET / HEAD / OPTIONS，以支持前端预览探测和沙箱内模块脚本的 `Origin: null` 请求；平台 API 采用 CORS 白名单。前端探测使用 `credentials: 'omit'`，独立配置 `VITE_PREVIEW_BASE_URL`，不再使用 `/api/static/`。预览响应包含 CSP `sandbox`，新窗口预览也保持隔离。原 `StaticResourceController` 和对应测试已移除，资源行为改由真实 Nginx HTTP 测试覆盖。
 
 ## 验证
 
@@ -136,8 +136,9 @@ Controller 负责接收 HTTP 参数、获取当前登录用户、调用业务方
 并验证绕过 Controller 直接调用 Service 时仍执行权限、名称和列表范围校验，
 以及生成接口的 SSE 编码、初始化提示词、错误事件和并发占用释放。
 `AiCodeGeneratorFacadeAppTests` 使用模拟模型响应，验证按应用 id 保存、目录复用、上下文隔离和失败时保留原文件。
-`StaticResourceControllerTests` 使用临时目录和真实 MVC/CORS 配置，覆盖目录首页、单文件模式、CSS/JS/图片、HEAD、UTF-8、缓存刷新、无凭据跨域、缺失资源和路径边界。
+`scripts/Test-LocalPreview.ps1` 对真实 Nginx 进行 HTTP 检查，覆盖目录首页、单文件模式、CSS/JS/图片、HEAD、UTF-8、缓存刷新、跨域、缺失资源和只读访问，并清理测试文件。前端真实后端联调测试同时验证 AI 生成后自动展示 Nginx 预览及 JavaScript 交互。
 
 ```powershell
-.\mvnw.cmd -Dtest=AppControllerTests,StaticResourceControllerTests,AiCodeGeneratorFacadeAppTests,UserServiceLoginStateTests,CodeParserTest,MultiFileStreamSaveTest test
+.\mvnw.cmd -Dtest=AppControllerTests,AiCodeGeneratorFacadeAppTests,UserServiceLoginStateTests,CodeParserTest,MultiFileStreamSaveTest test
+.\scripts\Test-LocalPreview.ps1
 ```

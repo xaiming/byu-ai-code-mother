@@ -9,11 +9,12 @@ test('真实后端：创建、AI 生成、保存后自动预览、CSS 和 JavaSc
   const credentials = JSON.parse(await readFile(process.env.PREVIEW_TEST_CREDENTIALS, 'utf8'))
   const staticResponses = []
   page.on('response', (response) => {
-    if (response.url().includes('/api/static/')) {
+    if (/\/(?:html|multi_file)_\d+\//.test(new URL(response.url()).pathname)) {
       staticResponses.push({
         url: response.url(),
         status: response.status(),
         contentType: response.headers()['content-type'],
+        server: response.headers().server,
       })
     }
   })
@@ -69,6 +70,15 @@ test('真实后端：创建、AI 生成、保存后自动预览、CSS 和 JavaSc
     ),
   ).toBe(true)
   const previewUrl = (await page.locator('iframe').getAttribute('src')).split('?')[0]
+  const expectedPreviewOrigin = new URL(
+    process.env.VITE_PREVIEW_BASE_URL || 'http://127.0.0.1:8082',
+  ).origin
+  expect(new URL(previewUrl).origin).toBe(expectedPreviewOrigin)
+  expect(
+    staticResponses
+      .filter((response) => response.status === 200)
+      .every((response) => response.server?.startsWith('nginx/')),
+  ).toBe(true)
   await page.screenshot({ path: 'test-results/preview-integration.png', fullPage: true })
   await writeFile(
     'test-results/preview-integration-result.json',

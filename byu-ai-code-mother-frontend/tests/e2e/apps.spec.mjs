@@ -23,6 +23,16 @@ async function mockApi(page, options = {}) {
     preview: options.preview ?? true,
     failure: options.failure || '',
   }
+  await page.route(/^http:\/\/(localhost|127\.0\.0\.1):8082\//, async (route) => {
+    await route.fulfill({
+      status: state.preview ? 200 : 404,
+      headers: { 'access-control-allow-origin': '*', 'cache-control': 'no-store' },
+      contentType: 'text/html; charset=UTF-8',
+      body: state.preview
+        ? '<!DOCTYPE html><html lang="zh"><body style="font-family: sans-serif; padding: 36px; background: #f5faf7"><h1>我的个人博客</h1><p>分享技术、生活和思考</p></body></html>'
+        : 'Not found',
+    })
+  })
   await page.route(/^http:\/\/(localhost|127\.0\.0\.1):8123\/api\//, async (route) => {
     const request = route.request()
     const url = new URL(request.url())
@@ -39,17 +49,6 @@ async function mockApi(page, options = {}) {
     }
     const body = request.postDataJSON() || {}
     state.requests.push({ path, body, url })
-    if (path.startsWith('/static/')) {
-      await route.fulfill({
-        status: state.preview ? 200 : 404,
-        headers,
-        contentType: 'text/html; charset=UTF-8',
-        body: state.preview
-          ? '<!DOCTYPE html><html lang="zh"><body style="font-family: sans-serif; padding: 36px; background: #f5faf7"><h1>我的个人博客</h1><p>分享技术、生活和思考</p></body></html>'
-          : 'Not found',
-      })
-      return
-    }
     let data
     if (path === '/user/get/login') {
       if (state.role === 'guest') {
@@ -173,6 +172,46 @@ test('游客可以浏览首页，创建时跳转登录并保留提示词', async
   )
 })
 
+test('我的应用和精选应用悬浮时均提供查看对话，未部署不显示查看作品', async ({ page }) => {
+  await mockApi(page)
+  for (const name of ['我的应用', '精选应用']) {
+    await page.goto('/')
+    const card = page.getByRole('region', { name, exact: true }).locator('.app-card').first()
+    await card.locator('.cover-preview').hover()
+    await expect(card.locator('.cover-actions')).toHaveCSS('opacity', '1')
+    await expect(card.getByRole('link', { name: '查看对话', exact: true })).toBeVisible()
+    await expect(card.getByRole('link', { name: '查看作品', exact: true })).toHaveCount(0)
+    await expect(card.getByRole('button', { name: '查看作品', exact: true })).toHaveCount(0)
+    await card.getByRole('link', { name: '查看对话', exact: true }).click()
+    await expect(page).toHaveURL(`/app/chat/${APP_ID}`)
+  }
+})
+
+test('两个列表的查看作品均在新标签页打开部署地址，保留当前页面', async ({ page }) => {
+  const deployedUrl = 'http://127.0.0.1:8081/published-blog/'
+  await mockApi(page, { app: { deployKey: 'published-blog', deployUrl: deployedUrl } })
+  await page
+    .context()
+    .route(deployedUrl, (route) =>
+      route.fulfill({ contentType: 'text/html; charset=UTF-8', body: '<h1>已部署的作品</h1>' }),
+    )
+  for (const name of ['我的应用', '精选应用']) {
+    await page.goto('/')
+    const card = page.getByRole('region', { name, exact: true }).locator('.app-card').first()
+    await card.locator('.cover-preview').hover()
+    const workLink = card.getByRole('link', { name: '查看作品', exact: true })
+    await expect(card.getByRole('link', { name: '查看对话', exact: true })).toBeVisible()
+    await expect(workLink).toHaveAttribute('href', deployedUrl)
+    await expect(workLink).toHaveAttribute('target', '_blank')
+    await expect(workLink).toHaveAttribute('rel', 'noopener noreferrer')
+    const [popup] = await Promise.all([page.waitForEvent('popup'), workLink.click()])
+    await expect(popup).toHaveURL(deployedUrl)
+    await expect(popup.getByRole('heading', { name: '已部署的作品' })).toBeVisible()
+    await expect(page).toHaveURL('/')
+    await popup.close()
+  }
+})
+
 test('创建、自动流式生成、完成后预览、部署、刷新不重复生成', async ({ page }) => {
   const state = await mockApi(page)
   await mockStream(page)
@@ -185,7 +224,7 @@ test('创建、自动流式生成、完成后预览、部署、刷新不重复�
   await expect(page.getByRole('button', { name: '部署应用', exact: true })).toBeDisabled()
   await expect(page.locator('iframe')).toHaveAttribute(
     'src',
-    new RegExp(`static/multi_file_${APP_ID}/`),
+    new RegExp(`:8082/multi_file_${APP_ID}/`),
   )
   await expect(
     page.frameLocator('iframe').getByRole('heading', { name: '我的个人博客' }),

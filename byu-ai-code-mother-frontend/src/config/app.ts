@@ -1,9 +1,13 @@
-// 普通请求、流式请求和静态预览共用后端地址。
+// 普通请求、SSE 使用后端地址，生成文件预览由 Nginx 单独提供。
 // 本地页面与 API 使用相同主机，避免 localhost / 127.0.0.1 混用使会话 Cookie 无法发送。
 const localApiHost = window.location.hostname === '127.0.0.1' ? '127.0.0.1' : 'localhost'
 export const API_BASE_URL = (
   import.meta.env.VITE_API_BASE_URL || `http://${localApiHost}:8123/api`
 ).replace(/\/$/, '')
+
+export const PREVIEW_BASE_URL = (
+  import.meta.env.VITE_PREVIEW_BASE_URL || `http://${localApiHost}:8082`
+).replace(/\/+$/, '')
 
 export const FEATURED_PRIORITY = 99
 export const USER_PAGE_SIZES = [6, 12, 20]
@@ -14,7 +18,7 @@ export const CODE_GEN_OPTIONS = [
 
 export function getPreviewUrl(app: API.AppVO) {
   if (!app.id || !app.codeGenType) return ''
-  return `${API_BASE_URL}/static/${encodeURIComponent(app.codeGenType)}_${encodeURIComponent(app.id)}/`
+  return `${PREVIEW_BASE_URL}/${encodeURIComponent(app.codeGenType)}_${encodeURIComponent(app.id)}/`
 }
 
 export function httpUrl(value?: string) {

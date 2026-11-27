@@ -1,25 +1,53 @@
 <script setup lang="ts">
+import { computed } from 'vue'
 import { RouterLink } from 'vue-router'
 import AppCover from '@/components/AppCover.vue'
+import AppIcon from '@/components/AppIcon.vue'
 import UserAvatar from '@/components/UserAvatar.vue'
 import { relativeTime } from '@/utils/time'
-withDefaults(defineProps<{ app: API.AppVO; mine?: boolean; deleting?: boolean }>(), {
+import { httpUrl } from '@/config/app'
+const props = withDefaults(defineProps<{ app: API.AppVO; mine?: boolean; deleting?: boolean }>(), {
   mine: false,
   deleting: false,
 })
+const deployedUrl = computed(() => httpUrl(props.app.deployUrl))
 defineEmits<{ delete: [app: API.AppVO] }>()
 </script>
 
 <template>
   <article class="app-card">
-    <RouterLink
-      :to="`/app/chat/${app.id}`"
-      class="cover-link"
-      :aria-label="`查看${app.appName || '应用'}`"
-      ><AppCover :app="app" /><span class="cover-action">{{
-        mine ? '继续创作 ↗' : '查看应用 ↗'
-      }}</span></RouterLink
-    >
+    <div class="cover-preview">
+      <RouterLink
+        :to="`/app/chat/${app.id}`"
+        class="cover-link"
+        :aria-label="`查看${app.appName || '应用'}`"
+        ><AppCover :app="app"
+      /></RouterLink>
+      <div class="cover-actions">
+        <RouterLink :to="`/app/chat/${app.id}`" class="cover-button conversation-action"
+          ><AppIcon name="code" :size="15" />查看对话</RouterLink
+        >
+        <template v-if="app.deployKey">
+          <a
+            v-if="deployedUrl"
+            :href="deployedUrl"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="cover-button work-action"
+            ><AppIcon name="external" :size="15" />查看作品</a
+          >
+          <button
+            v-else
+            type="button"
+            class="cover-button work-action"
+            disabled
+            title="部署地址暂不可用"
+          >
+            <AppIcon name="external" :size="15" />查看作品
+          </button>
+        </template>
+      </div>
+    </div>
     <div class="card-details">
       <UserAvatar
         v-if="!mine"
@@ -55,34 +83,105 @@ defineEmits<{ delete: [app: API.AppVO] }>()
 .app-card {
   min-width: 0;
 }
-.cover-link {
-  display: block;
+.cover-preview {
   position: relative;
   border-radius: 16px;
   overflow: hidden;
 }
-.cover-link :deep(.app-cover) {
+.cover-link {
+  display: block;
+}
+.cover-preview :deep(.app-cover) {
   transition: transform 0.2s ease;
 }
-.cover-link:hover :deep(.app-cover) {
+.cover-preview:hover :deep(.app-cover) {
   transform: scale(1.025);
 }
-.cover-action {
+.cover-actions {
   position: absolute;
-  right: 12px;
-  bottom: 12px;
-  padding: 7px 12px;
-  background: #fff;
-  color: #263b32;
-  border-radius: 9px;
-  font-size: 12px;
-  box-shadow: 0 2px 8px #152a1f12;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 12px;
+  background: #edf3ffb8;
+  backdrop-filter: blur(2px);
   opacity: 0;
-  transition: opacity 0.2s;
+  visibility: hidden;
+  pointer-events: none;
+  transition:
+    opacity 0.2s,
+    visibility 0.2s;
 }
-.cover-link:hover .cover-action,
-.cover-link:focus-visible .cover-action {
+.cover-preview:hover .cover-actions,
+.cover-preview:focus-within .cover-actions {
   opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+}
+.cover-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 8px 13px;
+  border: 1px solid #d9e3f7;
+  border-radius: 9px;
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: nowrap;
+  text-decoration: none;
+  box-shadow: 0 3px 10px #7c96c41a;
+}
+.conversation-action {
+  color: #5674ad;
+  background: #fff;
+}
+.conversation-action:hover {
+  color: #405f9e;
+  border-color: #9db7e8;
+  background: #f6f9ff;
+}
+.work-action {
+  color: #fff;
+  border-color: #7895d0;
+  background: #7895d0;
+}
+.work-action:hover {
+  color: #fff;
+  border-color: #6484c4;
+  background: #6484c4;
+}
+.cover-button:focus-visible {
+  outline: 2px solid #7c9cdd;
+  outline-offset: 3px;
+}
+.work-action:disabled {
+  color: #8794af;
+  border-color: #dce3f0;
+  background: #e7edf8;
+  cursor: not-allowed;
+}
+@media (hover: none) {
+  .cover-actions {
+    position: absolute;
+    top: auto;
+    opacity: 1;
+    visibility: visible;
+    pointer-events: auto;
+    background: #edf3fff0;
+    backdrop-filter: none;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .cover-actions,
+  .cover-preview :deep(.app-cover) {
+    transition: none;
+  }
 }
 .card-details {
   display: flex;

@@ -32,7 +32,7 @@ $env:JAVA_HOME = 'E:/develop/jdk21'
 
 ## 2. 启动 Nginx
 
-配置模板位于 `deploy/nginx/nginx.conf.template`。运行脚本会替换发布目录和端口，生成本机可直接运行的配置。
+配置模板位于 `deploy/nginx/nginx.conf.template`。运行脚本会替换发布目录、生成目录及各自端口，生成本机可直接运行的配置。一个 Nginx 实例同时提供已部署站点和实时生成预览。
 
 ```powershell
 .\scripts\Start-LocalNginx.ps1 -NginxHome 'E:/develop/nginx-1.22.0-web'
@@ -60,6 +60,8 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File '.\scripts\Start-LocalNginx.ps1'
 | --- | --- |
 | 网站服务 | `http://127.0.0.1:8081`，仅监听本机回环地址 |
 | 发布目录 | 项目根目录下的 `tmp/code_deploy` |
+| 生成预览 | `http://127.0.0.1:8082/{codeGenType}_{appId}/`，仅监听本机回环地址 |
+| 生成目录 | 项目根目录下的 `tmp/code_output` |
 | 运行配置 | `tmp/nginx-local/conf/nginx.conf` |
 | Nginx 日志 | `tmp/nginx-local/logs` |
 
@@ -67,16 +69,19 @@ Nginx 使用 `index index.html` 提供首页，正确加载 HTML/CSS/JS 的 MIME
 隐藏目录和临时备份不能访问，目录列表关闭。固定地址采用重新验证缓存，并关闭基于秒级时间和文件长度的条件响应，
 避免快速部署同长度文件时出现旧内容。
 
+8082 预览入口直接读取生成目录，无需调用部署接口，也不经过 Java 静态资源 Controller。该入口使用 `no-store`，允许无凭据 CORS，并为预览文档设置 CSP 沙箱。前端通过 `VITE_PREVIEW_BASE_URL` 配置预览根地址；默认 `http://localhost:8082` 或 `http://127.0.0.1:8082`，跟随本地前端主机。后端 API 仍使用 `VITE_API_BASE_URL`。原 `/api/static/` 路径已移除。
+
 自定义端口或目录时，需要同步设置后端与 Nginx：
 
 ```powershell
 $env:APP_DEPLOY_ROOT = 'E:/code/byu-ai-code-mother/tmp/custom-publish'
-$env:APP_DEPLOY_BASE_URL = 'http://127.0.0.1:8082'
+$env:APP_DEPLOY_BASE_URL = 'http://127.0.0.1:8083'
 # 在此环境中重新启动后端，再启动对应静态服务：
-.\scripts\Start-LocalNginx.ps1 -Port 8082 -PublishRoot $env:APP_DEPLOY_ROOT
+.\scripts\Start-LocalNginx.ps1 -Port 8083 -PublishRoot $env:APP_DEPLOY_ROOT -PreviewPort 8082
 ```
 
 发布目录不能与生成目录重叠。默认生成目录仍为 `tmp/code_output`，保持与现有生成器一致。
+可使用 `-PreviewPort` 和 `-PreviewRoot` 指定预览监听端口及后端实际写入的生成目录，并同步调整前端 `VITE_PREVIEW_BASE_URL`。发布和预览端口必须不同；脚本会记录两套配置，重复执行时沿用，并拒绝占用其他程序的端口。
 
 ## 3. 调用部署接口
 
@@ -152,6 +157,8 @@ Service 内部执行：
 
 ```powershell
 .\scripts\Test-LocalDeployment.ps1
+# 不调用模型、不创建数据库记录的预览 HTTP 检查：
+.\scripts\Test-LocalPreview.ps1
 # 后端使用临时联调端口时：
 .\scripts\Test-LocalDeployment.ps1 -ApiBaseUrl 'http://127.0.0.1:18123/api'
 ```
@@ -168,12 +175,13 @@ Service 内部执行：
 
 ```powershell
 .\mvnw.cmd -Dtest=AppControllerTests,AiCodeGeneratorFacadeAppTests,UserServiceLoginStateTests,CodeParserTest,MultiFileStreamSaveTest test
+.\scripts\Test-LocalPreview.ps1
 ```
 
 ## 6. 来源隔离与后续公网部署
 
-平台 CORS 已改为允许来源白名单，默认允许 localhost/127.0.0.1 上的 5173 和 8123。
-网站来源 8081 不在白名单中。前端使用其他端口时，通过 `APP_CORS_ALLOWED_ORIGINS` 配置逗号分隔的可信来源并重启后端。
+平台 CORS 已改为允许来源白名单，默认允许 localhost/127.0.0.1 上的 5173、5174 和 8123。5174 用于默认前端端口被占用时的本地开发。
+网站来源 8081 和预览来源 8082 不在平台凭据接口白名单中。前端使用其他端口时，通过 `APP_CORS_ALLOWED_ORIGINS` 配置逗号分隔的可信来源并重启后端。
 公开站点不应加入平台凭据接口的 CORS 白名单。
 
 本地链接只适用于当前电脑。公网部署需要将发布目录与 Nginx 放在有公网入口的服务器上，配置独立站点域名与 HTTPS，

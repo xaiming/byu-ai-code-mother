@@ -17,9 +17,9 @@
 
 ## 后端地址
 
-本地使用 `localhost` 打开前端时，默认 API 为 `http://localhost:8123/api`；使用 `127.0.0.1` 打开时自动使用 `http://127.0.0.1:8123/api`，避免主机混用导致登录 Cookie 无法发送。可复制 `.env.example` 为 `.env.local` 并修改 `VITE_API_BASE_URL`；显式配置时也应保持本地前后端主机一致。普通请求、SSE 和预览统一使用此地址，修改环境变量后需重启开发服务。
+本地使用 `localhost` 打开前端时，默认 API 为 `http://localhost:8123/api`；使用 `127.0.0.1` 打开时自动使用 `http://127.0.0.1:8123/api`，避免主机混用导致登录 Cookie 无法发送。普通请求、SSE 使用 `VITE_API_BASE_URL`；生成文件预览使用独立的 `VITE_PREVIEW_BASE_URL`，本地默认同主机的 8082 端口。可复制 `.env.example` 为 `.env.local` 后分别修改，环境变量变更后需重启开发服务。
 
-开发前端使用默认 5173 端口，本地后端 CORS 白名单已包含该地址；若使用其他端口，请相应配置后端白名单。接口请求携带登录 Cookie。
+开发前端使用默认 5173 端口；被占用时 Vite 会自动选择其他端口，请以终端输出的地址为准。本地后端 CORS 白名单包含 localhost/127.0.0.1 的 5173、5174；若使用其他端口，请相应配置后端白名单。接口请求携带登录 Cookie。
 
 ## 生成、预览和部署
 
@@ -31,17 +31,17 @@ AI 回复中的围栏代码块使用 highlight.js 显示语法高亮，提供语
 
 对话记录使用按用户和应用隔离的 `sessionStorage`，仅在当前标签页内保存。接口未提供服务端历史查询，因此跨标签页、清除存储或关闭标签页后不会恢复完整历史。刷新中断的生成显示为已停止，可手动重新发送。
 
-预览地址严格采用需求中的：
+生成目录由 Nginx 直接提供 HTTP 访问，预览不经过 Java 后端：
 
 ```text
-http://localhost:8123/api/static/{codeGenType}_{appId}/
+http://127.0.0.1:8082/{codeGenType}_{appId}/
 ```
 
 进入已有应用时使用 GET 确认预览文件存在，避免将新建但尚未生成的应用当作成品。生成成功后自动检查并加载预览，支持桌面、手机尺寸、刷新和新窗口打开。预览 iframe 运行脚本时保持沙箱隔离。
 
-后端已通过 `StaticResourceController` 将 `/api/static/{类型}_{应用ID}/` 映射到 `tmp/code_output` 下的生成目录，默认返回 `index.html`，支持 CSS、JS、图片等相对路径资源。文本按 UTF-8 返回，预览资源使用 `no-store`，后续生成不会沿用旧样式、旧脚本缓存。
+在后端项目根目录运行 `./scripts/Start-LocalNginx.ps1`，会同时启动已发布站点的 8081 端口和生成目录预览的 8082 端口。Nginx 将 `tmp/code_output/{类型}_{应用ID}/` 作为网站目录，默认返回 `index.html`，支持 CSS、JS、图片等相对路径资源。文本按 UTF-8 返回，预览资源使用 `no-store`，后续生成不会沿用旧样式、旧脚本缓存。`StaticResourceController` 及其静态资源专用 CORS 已移除。
 
-静态预览不依赖登录会话，前端探测使用 `credentials: 'omit'`。后端对静态资源单独允许无凭据跨域，支持 iframe 沙箱中来源为 `null` 的脚本模块请求；平台 API 仍使用原有来源白名单及登录校验。预览响应自身也包含 CSP 沙箱，新窗口打开时同样保持隔离。
+静态预览不依赖登录会话，前端探测使用 `credentials: 'omit'`。Nginx 允许无凭据跨域，支持 iframe 沙箱中来源为 `null` 的脚本模块请求；平台 API 使用来源白名单及登录校验。预览响应自身也包含 CSP 沙箱，新窗口打开时同样保持隔离。8081 提供的部署快照与 8082 的实时生成文件分别存储和访问。
 
 预览可用状态与代码生成成功状态分别维护；代码已成功保存但预览不可用时仍可部署。部署调用 `/app/deploy`，使用返回的 `deployUrl` 展示、复制和访问，不自行拼接发布地址。
 
@@ -62,7 +62,7 @@ npm run test:e2e
 
 ### 真实后端生成与预览联调
 
-另提供单独运行的 `npm run test:integration`，连接本地 8123 后端及 5173 前端，不拦截请求，会调用配置的真实 AI 模型并创建一个新的验证应用。
+另提供单独运行的 `npm run test:integration`，连接本地 8123 后端、5173 前端及 8082 Nginx 预览服务，不拦截请求，会调用配置的真实 AI 模型并创建一个新的验证应用。运行前先在后端项目目录执行 `./scripts/Start-LocalNginx.ps1`。
 
 通过 `PREVIEW_TEST_CREDENTIALS` 指定本地 JSON 文件，内容为测试账号的 `userAccount` 和 `userPassword`；凭据文件应放在 Git 忽略的 `tmp` 目录，不提交到仓库。例如在 PowerShell 中：
 
@@ -71,4 +71,6 @@ $env:PREVIEW_TEST_CREDENTIALS = 'E:\code\byu-ai-code-mother\tmp\deployment-local
 npm run test:integration
 ```
 
-测试从登录、首页创建、真实 SSE 生成一直检查到自动预览，验证中文标题、外部 CSS 的实际背景色、外部 JavaScript 的按钮交互，以及刷新页面后再次加载。截图和资源状态保存到 `test-results/preview-integration.png`、`test-results/preview-integration-result.json`。验证应用保留以便人工查看。
+需要与日常开发服务分别运行时，可设置 `PREVIEW_TEST_FRONTEND_PORT` 指定测试前端端口，并通过 `VITE_API_BASE_URL`、`VITE_PREVIEW_BASE_URL` 指向待验证的后端与 Nginx；测试后端的 CORS 白名单应包含该前端地址。
+
+测试从登录、首页创建、真实 SSE 生成一直检查到自动预览，验证资源响应来自 Nginx、中文标题、外部 CSS 的实际背景色、外部 JavaScript 的按钮交互，以及刷新页面后再次加载。截图和资源状态保存到 `test-results/preview-integration.png`、`test-results/preview-integration-result.json`。验证应用保留以便人工查看。后端目录的 `./scripts/Test-LocalPreview.ps1` 提供不调用 AI 的独立 Nginx HTTP 校验，并自动清理本次测试文件。
