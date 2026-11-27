@@ -8,6 +8,7 @@ import com.xmz.byuaicodemother.model.entity.User;
 import com.xmz.byuaicodemother.model.enums.ChatHistoryMessageTypeEnum;
 import com.xmz.byuaicodemother.model.vo.ChatHistoryPageVO;
 import com.xmz.byuaicodemother.model.vo.ChatHistoryVO;
+import dev.langchain4j.memory.chat.MessageWindowChatMemory;
 
 /**
  * 对话历史 服务层。
@@ -16,6 +17,10 @@ import com.xmz.byuaicodemother.model.vo.ChatHistoryVO;
  * @since 2026-11-27
  */
 public interface ChatHistoryService extends IService<ChatHistory> {
+    /**
+     * 从数据库加载对话历史到内存中，用于生成流程。
+     */
+    int loadChatHistoryToMemory(Long appId, MessageWindowChatMemory chatMemory, int maxCount);
 
     /**
      * 由生成流程写入一条消息。userId 始终是本轮发起人，实际消息角色由 type 表示。

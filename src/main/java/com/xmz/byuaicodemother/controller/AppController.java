@@ -31,8 +31,10 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import reactor.core.publisher.Flux;
+import reactor.core.publisher.Mono;
 
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * 应用 控制层。
@@ -80,12 +82,13 @@ public class AppController {
                                                                    HttpServletRequest request) {
         return Flux.defer(() -> {
                     User loginUser = userService.getLoginUser(request);
-                    return appService.chatToGenCode(appId, message, loginUser);
+                    AtomicBoolean chatReply = new AtomicBoolean();
+                    return appService.chatToGenCode(appId, message, loginUser, () -> chatReply.set(true))
+                            .map(chunk -> ServerSentEvent.<Map<String, Object>>builder()
+                                    .data(Map.of("d", chunk)).build())
+                            .concatWith(Mono.fromSupplier(() -> ServerSentEvent.<Map<String, Object>>builder()
+                                    .event("done").data(chatReply.get() ? Map.of("replyType", "chat") : Map.of()).build()));
                 })
-                .map(chunk -> ServerSentEvent.<Map<String, Object>>builder()
-                        .data(Map.of("d", chunk)).build())
-                // 保存完成后才发送 done，生成或保存出错时发送 error。
-                .concatWith(Flux.just(ServerSentEvent.<Map<String, Object>>builder().event("done").data(Map.of()).build()))
                 .onErrorResume(error -> {
                     int code = error instanceof BusinessException businessException
                             ? businessException.getCode() : ErrorCode.SYSTEM_ERROR.getCode();

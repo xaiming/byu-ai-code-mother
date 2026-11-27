@@ -193,6 +193,8 @@ async function mockStream(page, mode = 'success', firstChunk = '正在创建你�
                 controller.enqueue(
                   encoder.encode('event: error\ndata: {"code":40100,"message":"登录已失效"}\n\n'),
                 )
+              else if (scenario === 'chat')
+                controller.enqueue(encoder.encode('event: done\ndata: {"replyType":"chat"}\n\n'))
               else if (scenario === 'success' || scenario === 'manual')
                 controller.enqueue(
                   encoder.encode('data: {"d":"网站代码已生成。"}\n\nevent: done\ndata: {}\n\n'),
@@ -408,6 +410,26 @@ test('后续对话发送新要求并在完成前隐藏预览', async ({ page }) 
   await expect(page.locator('iframe')).toBeVisible()
   const calls = await page.evaluate(() => globalThis.__sseCalls)
   expect(new URL(calls[0]).searchParams.get('message')).toBe('将背景改为蓝色，并保留文章列表')
+})
+
+test('普通对话完成后保留聊天页和已有网站预览', async ({ page }) => {
+  const question = '你刚刚做了什么'
+  const answer = '我刚创建了一个个人博客。'
+  const state = await mockApi(page, { history: completedHistory() })
+  await mockStream(page, 'chat', answer)
+  await page.goto(`/app/chat/${APP_ID}`)
+  await expect(page.locator('iframe')).toBeVisible()
+  await page.getByRole('textbox', { name: '输入消息' }).fill(question)
+  await page.getByRole('button', { name: '发送消息' }).click()
+  const lastReply = page.locator('.chat-message.assistant').last()
+  await expect(lastReply).toContainText(answer)
+  await expect(lastReply).toContainText('回复完成')
+  await expect(page.locator('iframe')).toBeVisible()
+  await expect(page.getByRole('textbox', { name: '输入消息' })).toBeVisible()
+  state.history.push(historyRecord(3, 'user', question), historyRecord(4, 'chat', answer))
+  await page.reload()
+  await expect(lastReply).toContainText('回复完成')
+  await expect(page.locator('iframe')).toBeVisible()
 })
 
 test('首次加载最新十条，点击加载更多后按时间顺序保留已有消息', async ({ page }) => {

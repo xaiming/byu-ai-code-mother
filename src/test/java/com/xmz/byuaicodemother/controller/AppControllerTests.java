@@ -448,10 +448,10 @@ class AppControllerTests {
 
     @Test
     void generationUsesStoredTypeAndTheSameAppIdForFollowUpRequests() throws Exception {
-        when(aiCodeGeneratorFacade.generateAndSaveCodeStream(anyString(), eq(CodeGenTypeEnum.HTML), eq(20L)))
+        when(aiCodeGeneratorFacade.generateAndSaveCodeStream(anyString(), eq(CodeGenTypeEnum.HTML), eq(20L), any()))
                 .thenReturn(Flux.just("代码片段"));
         assertTrue(callGeneration("20", "将背景改为蓝色", 2L).getContentAsString().contains("event:done"));
-        verify(aiCodeGeneratorFacade).generateAndSaveCodeStream("将背景改为蓝色", CodeGenTypeEnum.HTML, 20L);
+        verify(aiCodeGeneratorFacade).generateAndSaveCodeStream(eq("将背景改为蓝色"), eq(CodeGenTypeEnum.HTML), eq(20L), any());
     }
 
     @Test
@@ -494,10 +494,30 @@ class AppControllerTests {
     }
 
     @Test
+    void ordinaryReplyIsSavedBeforeChatCompletionEvent() throws Exception {
+        String question = "你刚刚做了什么";
+        String answer = "我创建了一个个人博客。";
+        when(aiCodeGeneratorFacade.generateAndSaveCodeStream(eq(question), eq(CodeGenTypeEnum.MULTI_FILE), eq(10L), any()))
+                .thenAnswer(invocation -> Flux.defer(() -> {
+                    invocation.<Runnable>getArgument(3).run();
+                    return Flux.just(answer);
+                }));
+
+        String body = callGeneration("10", question, 1L).getContentAsString(StandardCharsets.UTF_8);
+        assertTrue(body.contains("event:done"), body);
+        assertTrue(body.contains("\"replyType\":\"chat\""), body);
+        assertFalse(body.contains("event:error"), body);
+        JsonNode history = callHistory(10L, null, 1L).path("data").path("records");
+        assertEquals("chat", history.get(0).path("messageType").asText());
+        assertEquals(answer, history.get(0).path("message").asText());
+        assertEquals(question, history.get(1).path("message").asText());
+    }
+
+    @Test
     void generationPersistsFailureAndCancellationWithoutSavingPartialReply() throws Exception {
-        when(aiCodeGeneratorFacade.generateAndSaveCodeStream(eq("失败请求"), any(), eq(10L)))
+        when(aiCodeGeneratorFacade.generateAndSaveCodeStream(eq("失败请求"), any(), eq(10L), any()))
                 .thenReturn(Flux.concat(Flux.just("部分内容"), Flux.error(new IllegalStateException("internal-secret"))));
-        when(aiCodeGeneratorFacade.generateAndSaveCodeStream(eq("取消请求"), any(), eq(10L)))
+        when(aiCodeGeneratorFacade.generateAndSaveCodeStream(eq("取消请求"), any(), eq(10L), any()))
                 .thenReturn(Flux.never());
 
         assertTrue(callGeneration("10", "失败请求", 1L).getContentAsString(StandardCharsets.UTF_8).contains("event:error"));
@@ -612,7 +632,7 @@ class AppControllerTests {
     @Test
     void generationRejectsOverlapAndReleasesAppAfterCancellationAndFailure() {
         User owner = User.builder().id(1L).build();
-        when(aiCodeGeneratorFacade.generateAndSaveCodeStream(anyString(), any(), eq(10L))).thenReturn(Flux.never());
+        when(aiCodeGeneratorFacade.generateAndSaveCodeStream(anyString(), any(), eq(10L), any())).thenReturn(Flux.never());
         Flux<String> stream = appService.chatToGenCode(10L, "修改页面", owner);
         verifyNoInteractions(aiCodeGeneratorFacade);
         Disposable active = stream.subscribe();
@@ -628,11 +648,11 @@ class AppControllerTests {
             active.dispose();
         }
         // 同步抛错也必须释放占用，允许再次生成。
-        when(aiCodeGeneratorFacade.generateAndSaveCodeStream(anyString(), any(), eq(10L)))
+        when(aiCodeGeneratorFacade.generateAndSaveCodeStream(anyString(), any(), eq(10L), any()))
                 .thenThrow(new IllegalStateException("模型不可用"));
         assertThrows(IllegalStateException.class, () -> stream.blockLast(Duration.ofSeconds(5)));
         doReturn(Flux.just("recovered")).when(aiCodeGeneratorFacade)
-                .generateAndSaveCodeStream(anyString(), any(), eq(10L));
+                .generateAndSaveCodeStream(anyString(), any(), eq(10L), any());
         assertEquals("recovered", stream.blockLast(Duration.ofSeconds(5)));
     }
 

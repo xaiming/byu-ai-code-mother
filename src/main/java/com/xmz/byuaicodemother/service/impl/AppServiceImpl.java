@@ -97,18 +97,23 @@ public class AppServiceImpl extends ServiceImpl<AppMapper, App> implements AppSe
     }
 
     @Override
-    public Flux<String> chatToGenCode(Long appId, String message, User loginUser) {
+    public Flux<String> chatToGenCode(Long appId, String message, User loginUser, Runnable onChatReply) {
         validLoginUser(loginUser);
         ThrowUtils.throwIf(appId == null || appId <= 0, ErrorCode.PARAMS_ERROR);
         Long userId = loginUser.getId();
         // Flux.using 将一轮对话的准备、生成、收尾绑定到同一次订阅，取消订阅也会执行收尾。
         return Flux.using(
                 () -> startChatTurn(appId, userId, message),
-                turn -> Flux.defer(() -> aiCodeGeneratorFacade.generateAndSaveCodeStream(turn.message, turn.codeGenType, appId))
+                turn -> Flux.defer(() -> turn.initial
+                                ? aiCodeGeneratorFacade.generateAndSaveCodeStream(turn.message, turn.codeGenType, appId)
+                                : aiCodeGeneratorFacade.generateAndSaveCodeStream(turn.message, turn.codeGenType, appId, () -> {
+                                    turn.replyType = ChatHistoryMessageTypeEnum.CHAT;
+                                    onChatReply.run();
+                                }))
                         // 分片照常发给前端，同时在内存中累积完整回复。
                         .doOnNext(turn.reply::append)
                         .doOnComplete(() -> {
-                            // 生成门面在文件保存成功后才完成流，此时才把本轮标记为成功。
+                            // 普通回复流结束或代码保存成功后，本轮才算完成。
                             ThrowUtils.throwIf(StrUtil.isBlank(turn.reply), ErrorCode.OPERATION_ERROR, "AI 回复为空");
                             turn.completed = true;
                         })
@@ -139,7 +144,7 @@ public class AppServiceImpl extends ServiceImpl<AppMapper, App> implements AppSe
             String userMessage = initial ? app.getInitPrompt() : message;
             ThrowUtils.throwIf(StrUtil.isBlank(userMessage), ErrorCode.PARAMS_ERROR, "提示词不能为空");
             chatHistoryService.addMessage(appId, userId, ChatHistoryMessageTypeEnum.USER, userMessage);
-            return new ChatTurn(userMessage, codeGenType);
+            return new ChatTurn(userMessage, codeGenType, initial);
         } catch (RuntimeException | Error error) {
             // 准备失败时尚未交给 Flux.using 管理，需在这里释放占用。
             activeAppOperations.remove(appId);
@@ -153,7 +158,7 @@ public class AppServiceImpl extends ServiceImpl<AppMapper, App> implements AppSe
     private void finishChatTurn(Long appId, Long userId, ChatTurn turn) {
         try {
             if (turn.completed) {
-                chatHistoryService.addMessage(appId, userId, ChatHistoryMessageTypeEnum.AI, turn.reply.toString());
+                chatHistoryService.addMessage(appId, userId, turn.replyType, turn.reply.toString());
             } else {
                 chatHistoryService.addMessage(appId, userId, ChatHistoryMessageTypeEnum.ERROR, turn.failureMessage);
             }
@@ -172,13 +177,16 @@ public class AppServiceImpl extends ServiceImpl<AppMapper, App> implements AppSe
     private static final class ChatTurn {
         private final String message;
         private final CodeGenTypeEnum codeGenType;
+        private final boolean initial;
         private final StringBuilder reply = new StringBuilder();
+        private ChatHistoryMessageTypeEnum replyType = ChatHistoryMessageTypeEnum.AI;
         private boolean completed;
         private String failureMessage = "生成已中断";
 
-        private ChatTurn(String message, CodeGenTypeEnum codeGenType) {
+        private ChatTurn(String message, CodeGenTypeEnum codeGenType, boolean initial) {
             this.message = message;
             this.codeGenType = codeGenType;
+            this.initial = initial;
         }
     }
 

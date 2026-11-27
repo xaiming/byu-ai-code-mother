@@ -9,6 +9,7 @@ import { formatTime } from '@/utils/time'
 const messageTypes = [
   { label: '用户', value: 'user', color: 'blue' },
   { label: 'AI', value: 'ai', color: 'green' },
+  { label: '普通回复', value: 'chat', color: 'cyan' },
   { label: '生成失败', value: 'error', color: 'red' },
 ]
 const records = ref<API.ChatHistoryVO[]>([])

@@ -2,6 +2,7 @@ package com.xmz.byuaicodemother.core;
 
 import cn.hutool.core.util.IdUtil;
 import com.xmz.byuaicodemother.ai.AiCodeGeneratorService;
+import com.xmz.byuaicodemother.ai.AiCodeGeneratorServiceFactory;
 import com.xmz.byuaicodemother.ai.model.MultiFileCodeResult;
 import com.xmz.byuaicodemother.exception.BusinessException;
 import com.xmz.byuaicodemother.model.enums.CodeGenTypeEnum;
@@ -69,8 +70,7 @@ class MultiFileStreamSaveTest {
         String correction = "```html\n<html>不应覆盖原HTML</html>\n```\n"
                 + "```css\nbody { color: blue; }\n```\n```js\nconsole.log('补全脚本');\n```";
         when(service.generateMultiFileCodeStream(anyString())).thenReturn(Flux.fromIterable(chunks), Flux.just(correction));
-        AiCodeGeneratorFacade facade = new AiCodeGeneratorFacade();
-        ReflectionTestUtils.setField(facade, "aiCodeGeneratorService", service);
+        AiCodeGeneratorFacade facade = facadeWith(service);
         Set<Path> before = directories();
         Path created = null;
         try {
@@ -95,7 +95,10 @@ class MultiFileStreamSaveTest {
             verify(service).generateMultiFileCodeStream("测试页面");
             verify(service, times(missing == 0 ? 1 : 2)).generateMultiFileCodeStream(anyString());
             if (missing != 0) verify(service).generateMultiFileCodeStream(argThat(message ->
-                    message.contains("上次生成缺少以下文件") && message.contains(html)));
+                    message.contains("上次生成缺少以下文件")
+                            && message.contains("style.css") == ((missing & 1) != 0)
+                            && message.contains("script.js") == ((missing & 2) != 0)
+                            && !message.contains(html)));
         } finally {
             // 只删除本测试确认创建的目录中的三个固定文件，不递归清理其他生成结果。
             if (created != null && ROOT.equals(created.getParent())) {
@@ -109,8 +112,7 @@ class MultiFileStreamSaveTest {
     void htmlOnlyStreamFailsInsteadOfReportingSuccessfulSave() {
         AiCodeGeneratorService service = mock(AiCodeGeneratorService.class);
         when(service.generateMultiFileCodeStream(anyString())).thenReturn(Flux.just("```html\n<html></html>\n```"));
-        AiCodeGeneratorFacade facade = new AiCodeGeneratorFacade();
-        ReflectionTestUtils.setField(facade, "aiCodeGeneratorService", service);
+        AiCodeGeneratorFacade facade = facadeWith(service);
         BusinessException exception = assertThrows(BusinessException.class,
                 () -> facade.generateAndSaveCodeStream("测试页面", CodeGenTypeEnum.MULTI_FILE, IdUtil.getSnowflakeNextId())
                         .collectList().block(Duration.ofSeconds(15)));
@@ -124,8 +126,7 @@ class MultiFileStreamSaveTest {
         RuntimeException failure = new RuntimeException("模拟模型请求失败");
         when(service.generateMultiFileCodeStream(anyString())).thenReturn(
                 Flux.just("```html\n<html></html>\n```"), Flux.error(failure));
-        AiCodeGeneratorFacade facade = new AiCodeGeneratorFacade();
-        ReflectionTestUtils.setField(facade, "aiCodeGeneratorService", service);
+        AiCodeGeneratorFacade facade = facadeWith(service);
         assertSame(failure, assertThrows(RuntimeException.class, () ->
                 facade.generateAndSaveCodeStream("测试页面", CodeGenTypeEnum.MULTI_FILE, IdUtil.getSnowflakeNextId())
                         .collectList().block(Duration.ofSeconds(15))));
@@ -136,8 +137,7 @@ class MultiFileStreamSaveTest {
     void missingHtmlDoesNotTriggerResourceRegeneration() {
         AiCodeGeneratorService service = mock(AiCodeGeneratorService.class);
         when(service.generateMultiFileCodeStream(anyString())).thenReturn(Flux.just("```css\nbody {}\n```"));
-        AiCodeGeneratorFacade facade = new AiCodeGeneratorFacade();
-        ReflectionTestUtils.setField(facade, "aiCodeGeneratorService", service);
+        AiCodeGeneratorFacade facade = facadeWith(service);
         assertThrows(BusinessException.class, () ->
                 facade.generateAndSaveCodeStream("测试页面", CodeGenTypeEnum.MULTI_FILE, IdUtil.getSnowflakeNextId())
                         .collectList().block(Duration.ofSeconds(15)));
@@ -163,6 +163,14 @@ class MultiFileStreamSaveTest {
         assertFalse(parsed.getHtmlCode().isBlank());
         assertFalse(parsed.getCssCode().isBlank());
         assertFalse(parsed.getJsCode().isBlank());
+    }
+
+    private AiCodeGeneratorFacade facadeWith(AiCodeGeneratorService service) {
+        AiCodeGeneratorServiceFactory factory = mock(AiCodeGeneratorServiceFactory.class);
+        when(factory.getAiCodeGeneratorService(anyLong())).thenReturn(service);
+        AiCodeGeneratorFacade facade = new AiCodeGeneratorFacade();
+        ReflectionTestUtils.setField(facade, "aiCodeGeneratorServiceFactory", factory);
+        return facade;
     }
 
     private Set<Path> directories() throws Exception {

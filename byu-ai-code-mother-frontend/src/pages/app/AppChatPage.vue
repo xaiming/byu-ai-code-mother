@@ -24,6 +24,7 @@ type ChatMessage = {
   role: 'user' | 'assistant'
   content: string
   status: 'complete' | 'streaming' | 'error' | 'stopped'
+  chat?: boolean
 }
 const route = useRoute()
 const store = useLoginUserStore()
@@ -80,6 +81,7 @@ async function fetchHistory(appId: string, lastId?: string) {
             role: record.messageType === 'user' ? 'user' : 'assistant',
             content: record.message || '',
             status: record.messageType === 'error' ? 'error' : 'complete',
+            chat: record.messageType === 'chat',
           },
         ]
       : [],
@@ -221,7 +223,7 @@ async function loadApp() {
     }
     hasGeneratedCode.value =
       !!result.deployKey ||
-      messages.value.some((item) => item.role === 'assistant' && item.status === 'complete')
+      messages.value.some((item) => item.role === 'assistant' && item.status === 'complete' && !item.chat)
     loading.value = false
     await nextTick()
     if (current !== requestId) return
@@ -268,6 +270,7 @@ async function streamGeneration(id: string, text?: string, reconnect = false) {
   const current = ++generationId
   generationController = new AbortController()
   const signal = generationController.signal
+  const hadGeneratedCode = hasGeneratedCode.value
   // 生成过程中静态文件可能尚未写完，收到 done 后才重新挂载预览。
   previewController?.abort()
   previewController = undefined
@@ -312,7 +315,7 @@ async function streamGeneration(id: string, text?: string, reconnect = false) {
       messages.value.push(...history.filter((item) => !existingIds.has(item.id)))
       hasGeneratedCode.value =
         !!app.value?.deployKey ||
-        messages.value.some((item) => item.role === 'assistant' && item.status === 'complete')
+        messages.value.some((item) => item.role === 'assistant' && item.status === 'complete' && !item.chat)
       const last = history[history.length - 1]
       if (last?.status === 'error') generationError.value = last.content
       generating.value = false
@@ -320,9 +323,11 @@ async function streamGeneration(id: string, text?: string, reconnect = false) {
       return
     }
     reply.status = 'complete'
-    hasGeneratedCode.value = true
+    reply.chat = outcome === 'chat'
+    hasGeneratedCode.value = reply.chat ? hadGeneratedCode : true
     generating.value = false
-    void checkPreview()
+    if (hasGeneratedCode.value) void checkPreview()
+    if (reply.chat) return
     activeTab.value = 'preview'
     message.success('网站代码已生成，可以部署了')
   } catch (error) {
@@ -548,7 +553,9 @@ onBeforeUnmount(() => {
                     item.status === 'streaming'
                       ? '正在生成网站…'
                       : item.status === 'complete'
-                        ? '生成完成'
+                        ? item.chat
+                          ? '回复完成'
+                          : '生成完成'
                         : item.status === 'stopped'
                           ? '已停止'
                           : '生成失败'

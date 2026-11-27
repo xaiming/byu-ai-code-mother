@@ -12,6 +12,8 @@ public enum ChatHistoryMessageTypeEnum {
     USER("user"),
     /** 生成并保存成功后的完整回复。 */
     AI("ai"),
+    /** 普通对话的完整回复。 */
+    CHAT("chat"),
     /** 生成失败或中断时展示的提示。 */
     ERROR("error");
 

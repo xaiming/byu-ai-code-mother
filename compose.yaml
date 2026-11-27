@@ -21,7 +21,7 @@ services:
       retries: 30
 
   redis:
-    image: redis:7-alpine
+    image: redis/redis-stack-server:latest
     restart: unless-stopped
     environment:
       REDISCLI_AUTH: ${BYU_REDIS_PASSWORD:?Set BYU_REDIS_PASSWORD in .env}

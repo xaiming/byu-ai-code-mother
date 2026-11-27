@@ -60,9 +60,15 @@ async function readGeneration(
     throw new Error(body?.message || `无法开始生成（HTTP ${response.status}）`)
   }
   if (!response.body) throw new Error('浏览器无法读取流式响应，请更新浏览器后重试')
-  let outcome: 'done' | 'idle' | undefined
+  let outcome: 'done' | 'chat' | 'idle' | undefined
   await consumeSse(response.body, ({ event, data }) => {
-    let payload: { d?: string; code?: number; message?: string; generationId?: string }
+    let payload: {
+      d?: string
+      code?: number
+      message?: string
+      generationId?: string
+      replyType?: string
+    }
     try {
       payload = JSON.parse(data)
     } catch {
@@ -74,7 +80,7 @@ async function readGeneration(
       throw new Error(payload.message || '应用生成失败，请稍后重试')
     }
     if (event === 'done' || event === 'idle') {
-      outcome = event
+      outcome = event === 'done' && payload.replyType === 'chat' ? 'chat' : event
       return false
     }
     if (event === 'started' && payload.generationId) onStarted(payload.generationId)
