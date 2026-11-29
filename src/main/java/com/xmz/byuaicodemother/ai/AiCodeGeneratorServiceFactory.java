@@ -2,7 +2,6 @@ package com.xmz.byuaicodemother.ai;
 
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
-import com.xmz.byuaicodemother.ai.AiCodeGeneratorService;
 import com.xmz.byuaicodemother.service.ChatHistoryService;
 import dev.langchain4j.community.store.memory.chat.redis.RedisChatMemoryStore;
 import dev.langchain4j.memory.chat.MessageWindowChatMemory;
@@ -32,10 +31,6 @@ public class AiCodeGeneratorServiceFactory {
     @Resource
     private ChatHistoryService chatHistoryService;
     /**
-     * 默认提供一个 Bean
-     */
-
-    /**
      * AI 服务实例缓存
      * 缓存策略：
      * - 最大缓存 1000 个实例
@@ -55,7 +50,7 @@ public class AiCodeGeneratorServiceFactory {
      * 根据 appId 获取服务（带缓存）
      */
     public AiCodeGeneratorService getAiCodeGeneratorService(long appId) {
-        return serviceCache.get(appId,this::createAiCodeGeneratorService);
+        return serviceCache.get(appId, this::createAiCodeGeneratorService);
     }
 
     /**
@@ -70,8 +65,9 @@ public class AiCodeGeneratorServiceFactory {
                 .chatMemoryStore(redisChatMemoryStore)
                 .maxMessages(20)
                 .build();
-        // 加载对话历史到内存中
-        chatHistoryService.loadChatHistoryToMemory(appId, chatMemory, 20);
+        if (appId > 0 && chatMemory.messages().isEmpty()) {
+            chatHistoryService.loadChatHistoryToMemory(appId, chatMemory, 20);
+        }
         return AiServices.builder(AiCodeGeneratorService.class)
                 .chatModel(chatModel)
                 .streamingChatModel(streamingChatModel)

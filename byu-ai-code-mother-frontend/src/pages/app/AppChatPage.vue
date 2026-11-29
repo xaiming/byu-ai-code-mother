@@ -24,7 +24,6 @@ type ChatMessage = {
   role: 'user' | 'assistant'
   content: string
   status: 'complete' | 'streaming' | 'error' | 'stopped'
-  chat?: boolean
 }
 const route = useRoute()
 const store = useLoginUserStore()
@@ -81,12 +80,15 @@ async function fetchHistory(appId: string, lastId?: string) {
             role: record.messageType === 'user' ? 'user' : 'assistant',
             content: record.message || '',
             status: record.messageType === 'error' ? 'error' : 'complete',
-            chat: record.messageType === 'chat',
           },
         ]
       : [],
   )
-  return { history, nextCursor: page.hasMore ? page.nextCursor : undefined }
+  return {
+    history,
+    nextCursor: page.hasMore ? page.nextCursor : undefined,
+    filesReady: !!page.hasGeneratedCode,
+  }
 }
 async function loadMoreHistory() {
   const id = app.value?.id
@@ -215,21 +217,20 @@ async function loadApp() {
     const result = unwrap(data)
     if (current !== requestId) return
     app.value = result
+    hasGeneratedCode.value = !!result.deployKey
     if (canEdit.value) {
-      const { history, nextCursor } = await fetchHistory(id)
+      const { history, nextCursor, filesReady } = await fetchHistory(id)
       if (current !== requestId) return
       messages.value = history
       historyCursor.value = nextCursor
+      hasGeneratedCode.value ||= filesReady
     }
-    hasGeneratedCode.value =
-      !!result.deployKey ||
-      messages.value.some((item) => item.role === 'assistant' && item.status === 'complete' && !item.chat)
     loading.value = false
     await nextTick()
     if (current !== requestId) return
     scrollToBottom(true)
     const last = messages.value[messages.value.length - 1]
-    if (isOwner.value && result.initPrompt?.trim() && !messages.value.length) {
+    if (isOwner.value && result.initPrompt?.trim() && !messages.value.length && !hasGeneratedCode.value) {
       void sendMessage(result.initPrompt, true)
     } else if (isOwner.value && last?.role === 'user') {
       void streamGeneration(id, undefined, true)
@@ -309,27 +310,27 @@ async function streamGeneration(id: string, text?: string, reconnect = false) {
     if (outcome === 'idle') {
       // 任务可能在首次查询历史和重新连接之间结束。
       messages.value = messages.value.filter((item) => item.id !== reply.id)
-      const { history } = await fetchHistory(id)
+      const { history, filesReady } = await fetchHistory(id)
       if (current !== generationId) return
       const existingIds = new Set(messages.value.map((item) => item.id))
       messages.value.push(...history.filter((item) => !existingIds.has(item.id)))
-      hasGeneratedCode.value =
-        !!app.value?.deployKey ||
-        messages.value.some((item) => item.role === 'assistant' && item.status === 'complete' && !item.chat)
+      hasGeneratedCode.value = filesReady || !!app.value?.deployKey
       const last = history[history.length - 1]
       if (last?.status === 'error') generationError.value = last.content
       generating.value = false
       if (messages.value.length >= 2 || hasGeneratedCode.value) void checkPreview()
       return
     }
+    const saved = await fetchHistory(id).catch(() => undefined)
+    if (current !== generationId) return
     reply.status = 'complete'
-    reply.chat = outcome === 'chat'
-    hasGeneratedCode.value = reply.chat ? hadGeneratedCode : true
+    hasGeneratedCode.value = (saved?.filesReady ?? hadGeneratedCode) || !!app.value?.deployKey
     generating.value = false
-    if (hasGeneratedCode.value) void checkPreview()
-    if (reply.chat) return
-    activeTab.value = 'preview'
-    message.success('网站代码已生成，可以部署了')
+    void checkPreview()
+    if (hasGeneratedCode.value && !hadGeneratedCode) {
+      activeTab.value = 'preview'
+      message.success('网站代码已生成，可以部署了')
+    }
   } catch (error) {
     if (current !== generationId) return
     if (error instanceof GenerationStoppedError) {
@@ -553,9 +554,7 @@ onBeforeUnmount(() => {
                     item.status === 'streaming'
                       ? '正在生成网站…'
                       : item.status === 'complete'
-                        ? item.chat
-                          ? '回复完成'
-                          : '生成完成'
+                        ? '回复完成'
                         : item.status === 'stopped'
                           ? '已停止'
                           : '生成失败'

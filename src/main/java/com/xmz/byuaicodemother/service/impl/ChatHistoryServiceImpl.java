@@ -6,6 +6,7 @@ import cn.hutool.core.util.StrUtil;
 import com.mybatisflex.core.paginate.Page;
 import com.mybatisflex.core.query.QueryWrapper;
 import com.mybatisflex.spring.service.impl.ServiceImpl;
+import com.xmz.byuaicodemother.constant.AppConstant;
 import com.xmz.byuaicodemother.constant.UserConstant;
 import com.xmz.byuaicodemother.exception.ErrorCode;
 import com.xmz.byuaicodemother.exception.ThrowUtils;
@@ -16,6 +17,7 @@ import com.xmz.byuaicodemother.model.entity.App;
 import com.xmz.byuaicodemother.model.entity.ChatHistory;
 import com.xmz.byuaicodemother.model.entity.User;
 import com.xmz.byuaicodemother.model.enums.ChatHistoryMessageTypeEnum;
+import com.xmz.byuaicodemother.model.enums.CodeGenTypeEnum;
 import com.xmz.byuaicodemother.model.vo.ChatHistoryPageVO;
 import com.xmz.byuaicodemother.model.vo.ChatHistoryVO;
 import com.xmz.byuaicodemother.service.ChatHistoryService;
@@ -26,6 +28,8 @@ import jakarta.annotation.Resource;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.List;
 
@@ -48,9 +52,7 @@ public class ChatHistoryServiceImpl extends ServiceImpl<ChatHistoryMapper, ChatH
     public int loadChatHistoryToMemory(Long appId, MessageWindowChatMemory chatMemory, int maxCount) {
         try {
             // 直接构造查询条件，起始点为 1 而不是 0，用于排除最新的用户消息
-            QueryWrapper queryWrapper = QueryWrapper.create()
-                    .eq(ChatHistory::getAppId, appId)
-                    .orderBy(ChatHistory::getCreateTime, false)
+            QueryWrapper queryWrapper = orderByNewest(activeHistory().eq(ChatHistory::getAppId, appId))
                     .limit(1, maxCount);
             List<ChatHistory> historyList = this.list(queryWrapper);
             if (CollUtil.isEmpty(historyList)) {
@@ -127,7 +129,19 @@ public class ChatHistoryServiceImpl extends ServiceImpl<ChatHistoryMapper, ChatH
         List<ChatHistory> rows = this.list(orderByNewest(query).limit(APP_PAGE_SIZE + 1));
         boolean hasMore = rows.size() > APP_PAGE_SIZE;
         List<ChatHistoryVO> records = rows.stream().limit(APP_PAGE_SIZE).map(this::toVO).toList();
-        return new ChatHistoryPageVO(records, hasMore, hasMore ? records.getLast().getId() : null);
+        return new ChatHistoryPageVO(records, hasMore, hasMore ? records.getLast().getId() : null,
+                hasGeneratedCode(app));
+    }
+
+    private boolean hasGeneratedCode(App app) {
+        CodeGenTypeEnum type = CodeGenTypeEnum.getEnumByValue(app.getCodeGenType());
+        if (type == null) {
+            return false;
+        }
+        Path directory = Path.of(AppConstant.CODE_OUTPUT_ROOT_DIR, type.getValue() + "_" + app.getId());
+        return Files.isRegularFile(directory.resolve("index.html"))
+                && (type == CodeGenTypeEnum.HTML || (Files.isRegularFile(directory.resolve("style.css"))
+                        && Files.isRegularFile(directory.resolve("script.js"))));
     }
 
     @Override

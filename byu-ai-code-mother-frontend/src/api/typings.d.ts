@@ -183,6 +183,7 @@ declare namespace API {
     records?: ChatHistoryVO[]
     hasMore?: boolean
     nextCursor?: string
+    hasGeneratedCode?: boolean
   }
 
   type ChatHistoryVO = {

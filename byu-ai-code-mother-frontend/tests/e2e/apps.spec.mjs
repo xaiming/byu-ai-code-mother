@@ -31,6 +31,8 @@ function completedHistory(reply = '网站代码已生成。') {
   return [historyRecord(1, 'user', app.initPrompt), historyRecord(2, 'ai', reply)]
 }
 
+const stateByPage = new WeakMap()
+
 async function mockApi(page, options = {}) {
   const state = {
     requests: [],
@@ -41,7 +43,9 @@ async function mockApi(page, options = {}) {
     failure: options.failure || '',
     history: options.history || [],
     historyFailure: options.historyFailure || '',
+    hasGeneratedCode: options.history?.some((record) => record.messageType === 'ai') ?? false,
   }
+  stateByPage.set(page, state)
   await page.route(/^http:\/\/(localhost|127\.0\.0\.1):8082\//, async (route) => {
     await route.fulfill({
       status: state.preview ? 200 : 404,
@@ -93,7 +97,12 @@ async function mockApi(page, options = {}) {
       const older = [...state.history].reverse().filter((item) => !lastId || item.id < lastId)
       const records = older.slice(0, 10)
       const hasMore = older.length > records.length
-      data = { records, hasMore, nextCursor: hasMore ? records.at(-1).id : null }
+      data = {
+        records,
+        hasMore,
+        nextCursor: hasMore ? records.at(-1).id : null,
+        hasGeneratedCode: state.hasGeneratedCode,
+      }
     } else if (path === adminHistoryPath) {
       const { appId, userId, messageType, pageNum, pageSize } = body
       const matching = [...state.history]
@@ -148,6 +157,9 @@ async function mockApi(page, options = {}) {
 }
 
 async function mockStream(page, mode = 'success', firstChunk = '正在创建你的个人博客…\n') {
+  await page.exposeBinding('__markWebsiteSaved', () => {
+    stateByPage.get(page).hasGeneratedCode = true
+  })
   await page.addInitScript(
     ({ mode, firstChunk }) => {
       globalThis.__sseMode = mode
@@ -183,7 +195,7 @@ async function mockStream(page, mode = 'success', firstChunk = '正在创建你�
               clearTimeout(timer)
               controller.error(new DOMException('Aborted', 'AbortError'))
             })
-            const finish = () => {
+            const finish = async () => {
               if (aborted) return
               if (scenario === 'error')
                 controller.enqueue(
@@ -194,11 +206,14 @@ async function mockStream(page, mode = 'success', firstChunk = '正在创建你�
                   encoder.encode('event: error\ndata: {"code":40100,"message":"登录已失效"}\n\n'),
                 )
               else if (scenario === 'chat')
-                controller.enqueue(encoder.encode('event: done\ndata: {"replyType":"chat"}\n\n'))
-              else if (scenario === 'success' || scenario === 'manual')
+                controller.enqueue(encoder.encode('event: done\ndata: {}\n\n'))
+              else if (scenario === 'success' || scenario === 'manual') {
+                await globalThis.__markWebsiteSaved()
+                if (aborted) return
                 controller.enqueue(
                   encoder.encode('data: {"d":"网站代码已生成。"}\n\nevent: done\ndata: {}\n\n'),
                 )
+              }
               controller.close()
             }
             if (scenario === 'manual') globalThis.__finishGeneration = finish
@@ -426,10 +441,19 @@ test('普通对话完成后保留聊天页和已有网站预览', async ({ page 
   await expect(lastReply).toContainText('回复完成')
   await expect(page.locator('iframe')).toBeVisible()
   await expect(page.getByRole('textbox', { name: '输入消息' })).toBeVisible()
-  state.history.push(historyRecord(3, 'user', question), historyRecord(4, 'chat', answer))
+  state.history.push(historyRecord(3, 'user', question), historyRecord(4, 'ai', answer))
   await page.reload()
   await expect(lastReply).toContainText('回复完成')
   await expect(page.locator('iframe')).toBeVisible()
+})
+
+test('首轮只有文字回复时正常完成，部署仍等待网站文件', async ({ page }) => {
+  await mockApi(page, { preview: false })
+  await mockStream(page, 'chat', '你好，有什么可以帮你？')
+  await page.goto(`/app/chat/${APP_ID}`)
+  await expect(page.locator('.chat-message.assistant').last()).toContainText('回复完成')
+  await expect(page.locator('iframe')).toHaveCount(0)
+  await expect(page.getByRole('button', { name: '部署应用', exact: true })).toBeDisabled()
 })
 
 test('首次加载最新十条，点击加载更多后按时间顺序保留已有消息', async ({ page }) => {

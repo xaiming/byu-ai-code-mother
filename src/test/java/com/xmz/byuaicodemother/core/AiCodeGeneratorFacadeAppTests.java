@@ -76,13 +76,13 @@ class AiCodeGeneratorFacadeAppTests {
 
         facade.generateAndSaveCodeStream("创建网站", type, appId).blockLast(Duration.ofSeconds(5));
         Path appDir = root.resolve(type.getValue() + "_" + appId);
-        assertEquals("<h1>original</h1>", Files.readString(appDir.resolve("index.html")));
+        assertEquals("<html><h1>original</h1></html>", Files.readString(appDir.resolve("index.html")));
 
         facade.generateAndSaveCodeStream("修改标题", type, appId).blockLast(Duration.ofSeconds(5));
-        assertEquals("<h1>updated</h1>", Files.readString(appDir.resolve("index.html")));
+        assertEquals("<html><h1>updated</h1></html>", Files.readString(appDir.resolve("index.html")));
         facade.generateAndSaveCodeStream("创建另一个网站", type, otherAppId).blockLast(Duration.ofSeconds(5));
-        assertEquals("<h1>other</h1>", Files.readString(root.resolve(type.getValue() + "_" + otherAppId).resolve("index.html")));
-        assertEquals("<h1>updated</h1>", Files.readString(appDir.resolve("index.html")));
+        assertEquals("<html><h1>other</h1></html>", Files.readString(root.resolve(type.getValue() + "_" + otherAppId).resolve("index.html")));
+        assertEquals("<html><h1>updated</h1></html>", Files.readString(appDir.resolve("index.html")));
         if (type == CodeGenTypeEnum.HTML) {
             verify(generator).generateHtmlCodeStream("创建网站");
             verify(generator).generateHtmlCodeStream("修改标题");
@@ -110,14 +110,12 @@ class AiCodeGeneratorFacadeAppTests {
         String response = (editCss ? "```css\n" + css + "\n```\n" : "")
                 + (editJs ? "```js\n" + script + "\n```" : "");
         when(generator.generateMultiFileCodeStream("修改指定文件")).thenReturn(Flux.just(response));
-        Runnable onChatReply = mock(Runnable.class);
 
-        assertEquals(response, facade.generateAndSaveCodeStream("修改指定文件", type, appId, onChatReply)
+        assertEquals(response, facade.generateAndSaveCodeStream("修改指定文件", type, appId)
                 .blockLast(Duration.ofSeconds(5)));
         assertEquals(html, Files.readString(appDir.resolve("index.html")));
         assertEquals(editCss ? css : "body {}", Files.readString(appDir.resolve("style.css")));
         assertEquals(editJs ? script : "console.log('ok');", Files.readString(appDir.resolve("script.js")));
-        verifyNoInteractions(onChatReply);
         verify(generator).generateMultiFileCodeStream("修改指定文件");
         verifyNoMoreInteractions(generator);
     }
@@ -133,12 +131,10 @@ class AiCodeGeneratorFacadeAppTests {
         } else {
             when(generator.generateMultiFileCodeStream("你刚刚做了什么")).thenReturn(chunks);
         }
-        Runnable onChatReply = mock(Runnable.class);
-        String content = facade.generateAndSaveCodeStream("你刚刚做了什么", type, appId, onChatReply)
+        String content = facade.generateAndSaveCodeStream("你刚刚做了什么", type, appId)
                 .reduce("", String::concat).block(Duration.ofSeconds(5));
 
         assertEquals(answer, content);
-        verify(onChatReply).run();
         assertFalse(Files.exists(root.resolve(type.getValue() + "_" + appId)));
         if (type == CodeGenTypeEnum.HTML) {
             verify(generator).generateHtmlCodeStream("你刚刚做了什么");
@@ -162,14 +158,12 @@ class AiCodeGeneratorFacadeAppTests {
             CodeFileSaverExecutor.executeSaver(completeResult(), type, appId);
             when(generator.generateMultiFileCodeStream("把林樱改为小樱桃")).thenReturn(chunks);
         }
-        Runnable onChatReply = mock(Runnable.class);
 
-        String received = facade.generateAndSaveCodeStream("把林樱改为小樱桃", type, appId, onChatReply)
+        String received = facade.generateAndSaveCodeStream("把林樱改为小樱桃", type, appId)
                 .reduce("", String::concat).block(Duration.ofSeconds(5));
 
         assertEquals(response, received);
         assertEquals(html, Files.readString(appDir.resolve("index.html")));
-        verifyNoInteractions(onChatReply);
         if (type == CodeGenTypeEnum.MULTI_FILE) {
             assertEquals("body {}", Files.readString(appDir.resolve("style.css")));
             assertEquals("console.log('ok');", Files.readString(appDir.resolve("script.js")));
@@ -199,7 +193,7 @@ class AiCodeGeneratorFacadeAppTests {
     @EnumSource(CodeGenTypeEnum.class)
     void streamAndSavedCodePreserveInternalSpacesAndIndentation(CodeGenTypeEnum type) throws Exception {
         long appId = newApp(type);
-        String html = "<pre>  甲  乙  \r\n\t  第二行  \n  </pre>";
+        String html = "<html><pre>  甲  乙  \r\n\t  第二行  \n  </pre></html>";
         String css = "pre {\n    white-space: pre-wrap;\n    --label: \" a  b \";\n}";
         String js = "const label = \" a  b \";\n\tconsole.log(label);";
         String response = "```html\n" + html + "\n```";
@@ -266,7 +260,7 @@ class AiCodeGeneratorFacadeAppTests {
     }
 
     private String code(CodeGenTypeEnum type, String title) {
-        String html = "```html\n<h1>" + title + "</h1>\n```";
+        String html = "```html\n<html><h1>" + title + "</h1></html>\n```";
         return type == CodeGenTypeEnum.HTML ? html
                 : html + "\n```css\nbody { color: red; }\n```\n```javascript\nconsole.log('ok');\n```";
     }

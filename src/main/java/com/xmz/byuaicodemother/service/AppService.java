@@ -31,11 +31,7 @@ public interface AppService extends IService<App> {
     /**
      * 与应用对话并流式生成代码，未传消息时使用应用的初始化提示词。
      */
-    default Flux<String> chatToGenCode(Long appId, String message, User loginUser) {
-        return chatToGenCode(appId, message, loginUser, () -> {});
-    }
-
-    Flux<String> chatToGenCode(Long appId, String message, User loginUser, Runnable onChatReply);
+    Flux<String> chatToGenCode(Long appId, String message, User loginUser);
 
     /**
      * 部署自己的应用，发布成功后返回稳定的站点访问地址。

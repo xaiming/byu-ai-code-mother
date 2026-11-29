@@ -45,6 +45,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
@@ -97,97 +98,50 @@ public class AppServiceImpl extends ServiceImpl<AppMapper, App> implements AppSe
     }
 
     @Override
-    public Flux<String> chatToGenCode(Long appId, String message, User loginUser, Runnable onChatReply) {
+    public Flux<String> chatToGenCode(Long appId, String message, User loginUser) {
         validLoginUser(loginUser);
         ThrowUtils.throwIf(appId == null || appId <= 0, ErrorCode.PARAMS_ERROR);
         Long userId = loginUser.getId();
-        // Flux.using 将一轮对话的准备、生成、收尾绑定到同一次订阅，取消订阅也会执行收尾。
-        return Flux.using(
-                () -> startChatTurn(appId, userId, message),
-                turn -> Flux.defer(() -> turn.initial
-                                ? aiCodeGeneratorFacade.generateAndSaveCodeStream(turn.message, turn.codeGenType, appId)
-                                : aiCodeGeneratorFacade.generateAndSaveCodeStream(turn.message, turn.codeGenType, appId, () -> {
-                                    turn.replyType = ChatHistoryMessageTypeEnum.CHAT;
-                                    onChatReply.run();
-                                }))
-                        // 分片照常发给前端，同时在内存中累积完整回复。
-                        .doOnNext(turn.reply::append)
-                        .doOnComplete(() -> {
-                            // 普通回复流结束或代码保存成功后，本轮才算完成。
-                            ThrowUtils.throwIf(StrUtil.isBlank(turn.reply), ErrorCode.OPERATION_ERROR, "AI 回复为空");
-                            turn.completed = true;
-                        })
-                        .doOnError(error -> {
-                            log.error("应用对话生成失败，appId={}", appId, error);
-                            turn.failureMessage = error instanceof BusinessException
-                                    ? error.getMessage() : "应用生成失败，请稍后重试";
-                        }),
-                turn -> finishChatTurn(appId, userId, turn),
-                // eager = true，先保存对话结果，再通知 Controller 完成或失败。
-                true);
-    }
 
-    /**
-     * 获取当前应用的操作占用并写入用户消息，为本轮生成准备独立状态。
-     */
-    private ChatTurn startChatTurn(Long appId, Long userId, String message) {
-        acquireAppOperation(appId);
-        try {
-            App app = getExistingApp(appId);
+        return Flux.using(() -> {
+            acquireAppOperation(appId);
+            return appId;
+        }, id -> {
+            App app = getExistingApp(id);
             ThrowUtils.throwIf(!userId.equals(app.getUserId()), ErrorCode.NO_AUTH_ERROR, "只能生成自己的应用");
-            CodeGenTypeEnum codeGenType = CodeGenTypeEnum.getEnumByValue(app.getCodeGenType());
-            ThrowUtils.throwIf(codeGenType == null, ErrorCode.PARAMS_ERROR, "应用代码生成类型不合法");
-            // 省略消息时视为初始化请求。在应用互斥内检查历史，避免两次请求重复初始化。
+            CodeGenTypeEnum type = CodeGenTypeEnum.getEnumByValue(app.getCodeGenType());
+            ThrowUtils.throwIf(type == null, ErrorCode.PARAMS_ERROR, "应用代码生成类型不合法");
             boolean initial = StrUtil.isBlank(message);
-            ThrowUtils.throwIf(initial && chatHistoryService.hasMessages(appId),
+            ThrowUtils.throwIf(initial && chatHistoryService.hasMessages(id),
                     ErrorCode.OPERATION_ERROR, "应用已有对话历史，请发送新消息");
-            String userMessage = initial ? app.getInitPrompt() : message;
-            ThrowUtils.throwIf(StrUtil.isBlank(userMessage), ErrorCode.PARAMS_ERROR, "提示词不能为空");
-            chatHistoryService.addMessage(appId, userId, ChatHistoryMessageTypeEnum.USER, userMessage);
-            return new ChatTurn(userMessage, codeGenType, initial);
-        } catch (RuntimeException | Error error) {
-            // 准备失败时尚未交给 Flux.using 管理，需在这里释放占用。
-            activeAppOperations.remove(appId);
-            throw error;
-        }
-    }
+            String prompt = initial ? app.getInitPrompt() : message;
+            ThrowUtils.throwIf(StrUtil.isBlank(prompt), ErrorCode.PARAMS_ERROR, "提示词不能为空");
+            chatHistoryService.addMessage(id, userId, ChatHistoryMessageTypeEnum.USER, prompt);
 
-    /**
-     * 每轮只保存一种结束结果。取消走默认中断消息，生成失败走 doOnError 记录的原因。
-     */
-    private void finishChatTurn(Long appId, Long userId, ChatTurn turn) {
-        try {
-            if (turn.completed) {
-                chatHistoryService.addMessage(appId, userId, turn.replyType, turn.reply.toString());
-            } else {
-                chatHistoryService.addMessage(appId, userId, ChatHistoryMessageTypeEnum.ERROR, turn.failureMessage);
-            }
-        } catch (RuntimeException error) {
-            log.error("保存对话结果失败，appId={}", appId, error);
-            throw error;
-        } finally {
-            // 成功、失败和取消都要释放占用，避免后续操作一直被拒绝。
-            activeAppOperations.remove(appId);
-        }
-    }
-
-    /**
-     * 一次 SSE 订阅对应一轮对话。不同请求各自累积回复和结束状态。
-     */
-    private static final class ChatTurn {
-        private final String message;
-        private final CodeGenTypeEnum codeGenType;
-        private final boolean initial;
-        private final StringBuilder reply = new StringBuilder();
-        private ChatHistoryMessageTypeEnum replyType = ChatHistoryMessageTypeEnum.AI;
-        private boolean completed;
-        private String failureMessage = "生成已中断";
-
-        private ChatTurn(String message, CodeGenTypeEnum codeGenType, boolean initial) {
-            this.message = message;
-            this.codeGenType = codeGenType;
-            this.initial = initial;
-        }
+            StringBuilder reply = new StringBuilder();
+            AtomicBoolean resultRecorded = new AtomicBoolean();
+            return Flux.defer(() -> aiCodeGeneratorFacade.generateAndSaveCodeStream(prompt, type, id))
+                    .doOnNext(reply::append)
+                    .doOnComplete(() -> {
+                        ThrowUtils.throwIf(StrUtil.isBlank(reply), ErrorCode.OPERATION_ERROR, "AI 回复为空");
+                        if (resultRecorded.compareAndSet(false, true)) {
+                            chatHistoryService.addMessage(id, userId, ChatHistoryMessageTypeEnum.AI, reply.toString());
+                        }
+                    })
+                    .doOnError(error -> {
+                        log.error("应用对话生成失败，appId={}", id, error);
+                        if (resultRecorded.compareAndSet(false, true)) {
+                            String reason = error instanceof BusinessException
+                                    ? error.getMessage() : "应用生成失败，请稍后重试";
+                            chatHistoryService.addMessage(id, userId, ChatHistoryMessageTypeEnum.ERROR, reason);
+                        }
+                    })
+                    .doOnCancel(() -> {
+                        if (resultRecorded.compareAndSet(false, true)) {
+                            chatHistoryService.addMessage(id, userId, ChatHistoryMessageTypeEnum.ERROR, "生成已中断");
+                        }
+                    });
+        }, activeAppOperations::remove, true);
     }
 
     @Override
