@@ -14,6 +14,7 @@ import com.xmz.byuaicodemother.config.AppDeploymentProperties;
 import com.xmz.byuaicodemother.constant.AppConstant;
 import com.xmz.byuaicodemother.constant.UserConstant;
 import com.xmz.byuaicodemother.core.AiCodeGeneratorFacade;
+import com.xmz.byuaicodemother.core.handler.StreamHandlerExecutor;
 import com.xmz.byuaicodemother.exception.BusinessException;
 import com.xmz.byuaicodemother.exception.ErrorCode;
 import com.xmz.byuaicodemother.exception.ThrowUtils;
@@ -51,7 +52,6 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
@@ -74,6 +74,8 @@ public class AppServiceImpl extends ServiceImpl<AppMapper, App> implements AppSe
 
     @Resource
     private AiCodeGeneratorFacade aiCodeGeneratorFacade;
+    @Resource
+    private StreamHandlerExecutor streamHandlerExecutor;
 
     @Resource
     private AppDeploymentProperties deploymentProperties;
@@ -92,12 +94,15 @@ public class AppServiceImpl extends ServiceImpl<AppMapper, App> implements AppSe
         validLoginUser(loginUser);
         String initPrompt = appAddRequest.getInitPrompt();
         ThrowUtils.throwIf(StrUtil.isBlank(initPrompt), ErrorCode.PARAMS_ERROR, "初始化提示词不能为空");
+
+        // 保存应用资料和初始提示词，进入对话页后再发起首轮生成。
         App app = new App();
         app.setInitPrompt(initPrompt);
         app.setAppName(StrUtil.sub(initPrompt.trim(), 0, 12));
         app.setUserId(loginUser.getId());
-        // 默认代码生成类型为多文件
-        app.setCodeGenType(CodeGenTypeEnum.MULTI_FILE.getValue());
+        // 新应用默认使用 Vue 工程生成模式。
+        app.setCodeGenType(CodeGenTypeEnum.VUE_PROJECT.getValue());
+//        app.setCodeGenType(CodeGenTypeEnum.MULTI_FILE.getValue());
         app.setPriority(AppConstant.DEFAULT_PRIORITY);
         boolean result = this.save(app);
         ThrowUtils.throwIf(!result, ErrorCode.OPERATION_ERROR, "应用创建失败");
@@ -106,53 +111,43 @@ public class AppServiceImpl extends ServiceImpl<AppMapper, App> implements AppSe
 
     @Override
     public Flux<String> chatToGenCode(Long appId, String message, User loginUser) {
+        // 1. 校验登录状态和应用 ID。
         validLoginUser(loginUser);
         ThrowUtils.throwIf(appId == null || appId <= 0, ErrorCode.PARAMS_ERROR);
         Long userId = loginUser.getId();
 
+        // 2. SSE 开始订阅时占用应用，流完成、失败或取消时由 using 释放占用。
         return Flux.using(() -> {
             acquireAppOperation(appId);
             return appId;
         }, id -> {
+            // 3. 校验应用归属，并以数据库记录决定使用哪种生成模式。
             App app = getExistingApp(id);
             ThrowUtils.throwIf(!userId.equals(app.getUserId()), ErrorCode.NO_AUTH_ERROR, "只能生成自己的应用");
             CodeGenTypeEnum type = CodeGenTypeEnum.getEnumByValue(app.getCodeGenType());
             ThrowUtils.throwIf(type == null, ErrorCode.PARAMS_ERROR, "应用代码生成类型不合法");
+
+            // 4. 首轮可以使用创建时的提示词，已有历史时必须发送新消息。
             boolean initial = StrUtil.isBlank(message);
             ThrowUtils.throwIf(initial && chatHistoryService.hasMessages(id),
                     ErrorCode.OPERATION_ERROR, "应用已有对话历史，请发送新消息");
             String prompt = initial ? app.getInitPrompt() : message;
             ThrowUtils.throwIf(StrUtil.isBlank(prompt), ErrorCode.PARAMS_ERROR, "提示词不能为空");
-            chatHistoryService.addMessage(id, userId, ChatHistoryMessageTypeEnum.USER, prompt);
 
-            StringBuilder reply = new StringBuilder();
-            AtomicBoolean resultRecorded = new AtomicBoolean();
-            return Flux.defer(() -> aiCodeGeneratorFacade.generateAndSaveCodeStream(prompt, type, id))
-                    .doOnNext(reply::append)
-                    .doOnComplete(() -> {
-                        ThrowUtils.throwIf(StrUtil.isBlank(reply), ErrorCode.OPERATION_ERROR, "AI 回复为空");
-                        if (resultRecorded.compareAndSet(false, true)) {
-                            chatHistoryService.addMessage(id, userId, ChatHistoryMessageTypeEnum.AI, reply.toString());
-                        }
-                    })
-                    .doOnError(error -> {
-                        log.error("应用对话生成失败，appId={}", id, error);
-                        if (resultRecorded.compareAndSet(false, true)) {
-                            String reason = error instanceof BusinessException
-                                    ? error.getMessage() : "应用生成失败，请稍后重试";
-                            chatHistoryService.addMessage(id, userId, ChatHistoryMessageTypeEnum.AI, "AI 回复失败：" + reason);
-                        }
-                    })
-                    .doOnCancel(() -> {
-                        if (resultRecorded.compareAndSet(false, true)) {
-                            chatHistoryService.addMessage(id, userId, ChatHistoryMessageTypeEnum.AI, "生成已中断");
-                        }
-                    });
+            // 5. 调用模型前先写入用户消息，回填记忆时会跳过这条当前消息。
+            ThrowUtils.throwIf(!chatHistoryService.addChatMessage(id, prompt, ChatHistoryMessageTypeEnum.USER.getValue(), userId),
+                    ErrorCode.OPERATION_ERROR, "保存对话历史失败");
+
+            // 6. 延迟调用生成门面，让模型初始化时的异常也进入流的错误处理。
+            Flux<String> codeStream = Flux.defer(() -> aiCodeGeneratorFacade.generateAndSaveCodeStream(prompt, type, id));
+            // 7. 执行器按模式处理文本或 Vue 工具事件，并在收尾时保存本轮 AI 记录。
+            return streamHandlerExecutor.doExecute(codeStream, chatHistoryService, id, loginUser, type);
         }, activeAppOperations::remove, true);
     }
 
     @Override
     public String deployApp(Long appId, User loginUser) {
+        // 1. 校验参数与应用归属，部署期间占用该应用，避免同时生成或删除。
         ThrowUtils.throwIf(appId == null || appId <= 0, ErrorCode.PARAMS_ERROR, "应用 ID 错误");
         validLoginUser(loginUser);
         acquireAppOperation(appId);
@@ -160,12 +155,14 @@ public class AppServiceImpl extends ServiceImpl<AppMapper, App> implements AppSe
             App app = getExistingApp(appId);
             ThrowUtils.throwIf(!loginUser.getId().equals(app.getUserId()), ErrorCode.NO_AUTH_ERROR, "无权限部署该应用");
 
+            // 2. 首次部署生成标识，后续部署复用原标识和访问地址。
             boolean firstDeployment = StrUtil.isBlank(app.getDeployKey());
             String deployKey = firstDeployment ? RandomUtil.randomString(6) : app.getDeployKey();
             ThrowUtils.throwIf(!deployKey.matches("[A-Za-z0-9_-]{1,64}"), ErrorCode.PARAMS_ERROR, "部署标识不合法");
             ThrowUtils.throwIf(firstDeployment && this.exists(QueryWrapper.create().eq("deployKey", deployKey)),
                     ErrorCode.OPERATION_ERROR, "部署标识冲突，请重试");
 
+            // 3. 以生成类型和应用 ID 定位源目录，访问地址由 Nginx 配置和部署标识构成。
             CodeGenTypeEnum type = CodeGenTypeEnum.getEnumByValue(app.getCodeGenType());
             ThrowUtils.throwIf(type == null, ErrorCode.PARAMS_ERROR, "应用代码生成类型不合法");
             Path sourceRoot = deploymentProperties.getSourceRoot().toAbsolutePath().normalize();
@@ -175,6 +172,7 @@ public class AppServiceImpl extends ServiceImpl<AppMapper, App> implements AppSe
             Path source = sourceRoot.resolve(type.getValue() + "_" + appId);
             ThrowUtils.throwIf(!Files.isDirectory(source, LinkOption.NOFOLLOW_LINKS),
                     ErrorCode.SYSTEM_ERROR, "应用代码路径不存在，请先生成应用");
+            // 4. 校验真实路径，确保生成目录和发布目录互相独立。
             publishRoot = Files.createDirectories(publishRoot).toRealPath();
             sourceRoot = sourceRoot.toRealPath();
             ThrowUtils.throwIf(publishRoot.startsWith(sourceRoot) || sourceRoot.startsWith(publishRoot),
@@ -182,6 +180,7 @@ public class AppServiceImpl extends ServiceImpl<AppMapper, App> implements AppSe
             source = sourceRoot.resolve(source.getFileName());
             validateDeployDirectory(source);
 
+            // 5. 把现有生成文件复制到部署标识对应的目录，覆盖同名文件。
             Path target = publishRoot.resolve(deployKey);
             if (firstDeployment) {
                 Files.createDirectory(target);
@@ -190,6 +189,7 @@ public class AppServiceImpl extends ServiceImpl<AppMapper, App> implements AppSe
             }
             FileUtil.copyContent(source.toFile(), target.toFile(), true);
 
+            // 6. 文件复制成功后更新部署标识和时间，再返回访问地址。
             App updateApp = new App();
             updateApp.setId(appId);
             updateApp.setDeployKey(deployKey);
@@ -204,6 +204,7 @@ public class AppServiceImpl extends ServiceImpl<AppMapper, App> implements AppSe
         }
     }
 
+    // 逐层核对真实路径，避免目录中的链接把复制范围带到项目目录之外。
     private void validateDeployDirectory(Path directory) throws IOException {
         ThrowUtils.throwIf(!Files.isDirectory(directory, LinkOption.NOFOLLOW_LINKS),
                 ErrorCode.PARAMS_ERROR, "部署目录不合法");
@@ -224,6 +225,7 @@ public class AppServiceImpl extends ServiceImpl<AppMapper, App> implements AppSe
         validAppName(appUpdateRequest.getAppName());
         App oldApp = getExistingApp(appUpdateRequest.getId());
         ThrowUtils.throwIf(!loginUser.getId().equals(oldApp.getUserId()), ErrorCode.NO_AUTH_ERROR);
+        // 普通用户只提交名称，更新对象由服务端按允许字段重新构造。
         App app = new App();
         app.setId(appUpdateRequest.getId());
         app.setAppName(appUpdateRequest.getAppName().trim());
@@ -251,6 +253,7 @@ public class AppServiceImpl extends ServiceImpl<AppMapper, App> implements AppSe
     public Page<AppVO> listMyAppVOByPage(AppQueryRequest appQueryRequest, User loginUser) {
         validLoginUser(loginUser);
         AppQueryRequest queryRequest = getUserQueryRequest(appQueryRequest);
+        // 个人列表的查询范围取自登录用户。
         queryRequest.setUserId(loginUser.getId());
         return getAppVOPage(queryRequest);
     }
@@ -258,6 +261,7 @@ public class AppServiceImpl extends ServiceImpl<AppMapper, App> implements AppSe
     @Override
     public Page<AppVO> listGoodAppVOByPage(AppQueryRequest appQueryRequest) {
         AppQueryRequest queryRequest = getUserQueryRequest(appQueryRequest);
+        // 精选列表沿用分页查询，只取后台标记为精选的应用。
         queryRequest.setPriority(AppConstant.GOOD_APP_PRIORITY);
         return getAppVOPage(queryRequest);
     }
@@ -275,6 +279,7 @@ public class AppServiceImpl extends ServiceImpl<AppMapper, App> implements AppSe
         }
         ThrowUtils.throwIf(cover != null && cover.length() > 512, ErrorCode.PARAMS_ERROR, "应用封面地址过长");
         getExistingApp(appAdminUpdateRequest.getId());
+        // 管理员更新对象只包含管理请求允许修改的应用资料。
         App app = BeanUtil.copyProperties(appAdminUpdateRequest, App.class);
         if (appName != null) {
             app.setAppName(appName.trim());
@@ -416,6 +421,7 @@ public class AppServiceImpl extends ServiceImpl<AppMapper, App> implements AppSe
     }
 
     private void fillDeployUrl(App app, AppVO appVO) {
+        // 应用详情和列表都根据已保存的部署信息补全访问地址。
         if (StrUtil.isNotBlank(app.getDeployKey()) && app.getDeployedTime() != null) {
             appVO.setDeployUrl(getDeployUrl(app.getDeployKey()));
         }
@@ -469,6 +475,7 @@ public class AppServiceImpl extends ServiceImpl<AppMapper, App> implements AppSe
     }
 
     private Page<AppVO> getAppVOPage(AppQueryRequest appQueryRequest) {
+        // 先查询应用实体和分页总数，再补上前端所需的作者和部署地址。
         Page<App> appPage = this.page(Page.of(appQueryRequest.getPageNum(), appQueryRequest.getPageSize()),
                 getQueryWrapper(appQueryRequest));
         Page<AppVO> appVOPage = new Page<>(appPage.getPageNumber(), appPage.getPageSize(), appPage.getTotalRow());

@@ -3,11 +3,15 @@ package com.xmz.byuaicodemother.controller;
 import com.mybatisflex.core.datasource.FlexDataSource;
 import com.mybatisflex.core.mybatis.FlexConfiguration;
 import com.mybatisflex.core.mybatis.FlexSqlSessionFactoryBuilder;
+import com.xmz.byuaicodemother.ai.AiCodeGeneratorService;
+import com.xmz.byuaicodemother.ai.AiCodeGeneratorServiceFactory;
 import com.xmz.byuaicodemother.aop.AuthInterceptor;
 import com.xmz.byuaicodemother.constant.AppConstant;
 import com.xmz.byuaicodemother.constant.UserConstant;
 import com.xmz.byuaicodemother.config.AppDeploymentProperties;
 import com.xmz.byuaicodemother.core.AiCodeGeneratorFacade;
+import com.xmz.byuaicodemother.core.handler.JsonMessageStreamHandler;
+import com.xmz.byuaicodemother.core.handler.StreamHandlerExecutor;
 import com.xmz.byuaicodemother.exception.BusinessException;
 import com.xmz.byuaicodemother.exception.ErrorCode;
 import com.xmz.byuaicodemother.exception.GlobalExceptionHandler;
@@ -24,6 +28,18 @@ import com.xmz.byuaicodemother.service.AppService;
 import com.xmz.byuaicodemother.service.impl.AppServiceImpl;
 import com.xmz.byuaicodemother.service.impl.ChatHistoryServiceImpl;
 import com.xmz.byuaicodemother.service.impl.UserServiceImpl;
+import dev.langchain4j.agent.tool.ToolExecutionRequest;
+import dev.langchain4j.data.message.AiMessage;
+import dev.langchain4j.data.message.UserMessage;
+import dev.langchain4j.memory.chat.MessageWindowChatMemory;
+import dev.langchain4j.model.chat.response.ChatResponse;
+import dev.langchain4j.model.chat.response.PartialResponse;
+import dev.langchain4j.model.chat.response.PartialResponseContext;
+import dev.langchain4j.model.chat.response.PartialToolCall;
+import dev.langchain4j.model.chat.response.PartialToolCallContext;
+import dev.langchain4j.model.chat.response.StreamingHandle;
+import dev.langchain4j.service.TokenStream;
+import dev.langchain4j.service.tool.ToolExecution;
 import org.apache.ibatis.datasource.unpooled.UnpooledDataSource;
 import org.apache.ibatis.mapping.Environment;
 import org.apache.ibatis.session.SqlSession;
@@ -58,10 +74,13 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.function.BiConsumer;
+import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.anyCollection;
@@ -142,6 +161,9 @@ class AppControllerTests {
         ReflectionTestUtils.setField(appService, "mapper", appMapper);
         ReflectionTestUtils.setField(appService, "userService", userService);
         ReflectionTestUtils.setField(appService, "aiCodeGeneratorFacade", aiCodeGeneratorFacade);
+        StreamHandlerExecutor streamHandlerExecutor = new StreamHandlerExecutor();
+        ReflectionTestUtils.setField(streamHandlerExecutor, "jsonMessageStreamHandler", new JsonMessageStreamHandler());
+        ReflectionTestUtils.setField(appService, "streamHandlerExecutor", streamHandlerExecutor);
         ReflectionTestUtils.setField(appService, "deploymentProperties", deploymentProperties);
         ReflectionTestUtils.setField(appService, "chatHistoryService", chatHistoryService);
         AppController controller = new AppController();
@@ -184,7 +206,7 @@ class AppControllerTests {
         App app = appService.getById(response.path("data").asLong());
         assertEquals(1L, app.getUserId());
         assertEquals(0, app.getPriority());
-        assertEquals("multi_file", app.getCodeGenType());
+        assertEquals(CodeGenTypeEnum.VUE_PROJECT.getValue(), app.getCodeGenType());
         assertEquals("生成一个读书笔记网站", app.getInitPrompt());
         assertNotNull(app.getAppName());
         assertNull(app.getCover());
@@ -553,6 +575,88 @@ class AppControllerTests {
         assertEquals(999, next.path("records").get(2).path("id").asLong());
         assertFalse(next.path("hasMore").asBoolean());
         assertTrue(next.path("nextCursor").isNull());
+
+        JsonNode byTime = callApi(get("/chatHistory/app/10")
+                .param("pageSize", "2").param("lastCreateTime", now.toString()), "", 1L).path("data");
+        assertEquals(1, byTime.path("records").size());
+        assertEquals(999L, byTime.path("records").get(0).path("id").asLong());
+        assertCode(ErrorCode.PARAMS_ERROR, callApi(get("/chatHistory/app/10").param("pageSize", "51"), "", 1L));
+    }
+
+    @Test
+    void vueGenerationStreamsToolEventsAndRecordsOneCombinedReply() {
+        long appId = 10L;
+        String prompt = "生成 Vue 应用";
+        CodeGenTypeEnum type = CodeGenTypeEnum.VUE_PROJECT;
+        appService.updateById(App.builder().id(appId).codeGenType(type.getValue()).build());
+
+        TokenStream tokens = mock(TokenStream.class, RETURNS_SELF);
+        AiCodeGeneratorService generator = mock(AiCodeGeneratorService.class);
+        when(generator.generateVueProjectCodeStream(appId, prompt)).thenReturn(tokens);
+        AiCodeGeneratorServiceFactory factory = mock(AiCodeGeneratorServiceFactory.class);
+        when(factory.getAiCodeGeneratorService(appId, type)).thenReturn(generator);
+        AiCodeGeneratorFacade facade = new AiCodeGeneratorFacade();
+        ReflectionTestUtils.setField(facade, "aiCodeGeneratorServiceFactory", factory);
+        when(aiCodeGeneratorFacade.generateAndSaveCodeStream(prompt, type, appId))
+                .thenAnswer(invocation -> facade.generateAndSaveCodeStream(prompt, type, appId));
+
+        StreamingHandle streamingHandle = mock(StreamingHandle.class);
+        PartialToolCall partialCall = PartialToolCall.builder().index(0).id("write-1")
+                .name("writeFile").partialArguments("{").build();
+        ToolExecutionRequest request = ToolExecutionRequest.builder().id("write-1").name("writeFile")
+                .arguments("{\"relativeFilePath\":\"src/App.vue\",\"content\":\"<template>test</template>\"}").build();
+        ToolExecution execution = mock(ToolExecution.class);
+        when(execution.request()).thenReturn(request);
+        when(execution.result()).thenReturn("文件写入成功");
+        when(tokens.onPartialResponseWithContext(any())).thenAnswer(invocation -> {
+            BiConsumer<PartialResponse, PartialResponseContext> callback = invocation.getArgument(0);
+            callback.accept(new PartialResponse("开始生成"), new PartialResponseContext(streamingHandle));
+            return tokens;
+        });
+        when(tokens.onPartialToolCallWithContext(any())).thenAnswer(invocation -> {
+            BiConsumer<PartialToolCall, PartialToolCallContext> callback = invocation.getArgument(0);
+            PartialToolCallContext context = new PartialToolCallContext(streamingHandle);
+            callback.accept(partialCall, context);
+            callback.accept(partialCall, context);
+            return tokens;
+        });
+        when(tokens.onToolExecuted(any())).thenAnswer(invocation -> {
+            Consumer<ToolExecution> callback = invocation.getArgument(0);
+            callback.accept(execution);
+            return tokens;
+        });
+        when(tokens.onCompleteResponse(any())).thenAnswer(invocation -> {
+            Consumer<ChatResponse> callback = invocation.getArgument(0);
+            callback.accept(null);
+            return tokens;
+        });
+
+        List<String> chunks = appService.chatToGenCode(appId, prompt, User.builder().id(1L).build())
+                .collectList().block(Duration.ofSeconds(5));
+        assertNotNull(chunks);
+        assertEquals(3, chunks.size());
+        assertEquals("开始生成", chunks.getFirst());
+        assertTrue(chunks.get(1).contains("[选择工具]"));
+        assertTrue(chunks.getLast().contains("src/App.vue"));
+        assertTrue(chunks.getLast().contains("<template>test</template>"));
+        List<ChatHistory> history = chatHistoryService.list();
+        assertEquals(2, history.size());
+        assertTrue(history.stream().anyMatch(row -> "user".equals(row.getMessageType()) && prompt.equals(row.getMessage())));
+        assertTrue(history.stream().anyMatch(row -> "ai".equals(row.getMessageType())
+                && (chunks.getFirst() + chunks.getLast()).equals(row.getMessage())));
+        verify(tokens).start();
+    }
+
+    @Test
+    void memoryLoadsEarlierMessagesInOrderAndSkipsTheCurrentRequest() {
+        assertTrue(chatHistoryService.addChatMessage(10L, "上一个请求", "user", 1L));
+        assertTrue(chatHistoryService.addChatMessage(10L, "上一个回复", "ai", 1L));
+        assertTrue(chatHistoryService.addChatMessage(10L, "当前请求", "user", 1L));
+        assertTrue(chatHistoryService.addChatMessage(20L, "另一个应用的请求", "user", 2L));
+        MessageWindowChatMemory memory = MessageWindowChatMemory.withMaxMessages(20);
+
+        assertEquals(2, chatHistoryService.loadChatHistoryToMemory(10L, memory, 20));
+        assertEquals(List.of(UserMessage.from("上一个请求"), AiMessage.from("上一个回复")), memory.messages());
     }
 
     @Test
@@ -571,6 +675,11 @@ class AppControllerTests {
         JsonNode errors = callApi(post(route), "{\"appId\":10,\"messageType\":\"error\"}", 3L).path("data");
         assertEquals(1, errors.path("totalRow").asInt());
         assertEquals("生成失败", errors.path("records").get(0).path("message").asText());
+        JsonNode matched = callApi(post(route), "{\"message\":\"消息\",\"sortField\":\"id\",\"sortOrder\":\"ascend\"}", 3L)
+                .path("data").path("records");
+        assertEquals(2, matched.size());
+        assertEquals(100L, matched.get(0).path("id").asLong());
+        assertCode(ErrorCode.PARAMS_ERROR, callApi(post(route), "{\"sortField\":\"unknown\"}", 3L));
     }
 
     @Test

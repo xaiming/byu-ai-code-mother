@@ -61,6 +61,7 @@ async function readGeneration(
   }
   if (!response.body) throw new Error('浏览器无法读取流式响应，请更新浏览器后重试')
   let outcome: 'done' | 'idle' | undefined
+  // SSE 解析器按完整事件回调，下面再读取后端包在 JSON 中的分片和状态。
   await consumeSse(response.body, ({ event, data }) => {
     let payload: {
       d?: string
@@ -83,6 +84,7 @@ async function readGeneration(
       return false
     }
     if (event === 'started' && payload.generationId) onStarted(payload.generationId)
+    // 后端将普通分片放在 d 字段，由页面的回调逐片更新当前 AI 消息。
     if (typeof payload.d === 'string') onChunk(payload.d)
   })
   if (signal.aborted) throw new DOMException('已停止生成', 'AbortError')

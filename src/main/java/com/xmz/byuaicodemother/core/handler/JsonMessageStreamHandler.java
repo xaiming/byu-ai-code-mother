@@ -1,0 +1,81 @@
+package com.xmz.byuaicodemother.core.handler;
+
+import cn.hutool.core.io.FileUtil;
+import cn.hutool.core.util.StrUtil;
+import cn.hutool.json.JSONObject;
+import cn.hutool.json.JSONUtil;
+import com.xmz.byuaicodemother.ai.model.message.*;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.stereotype.Component;
+import reactor.core.publisher.Flux;
+
+import java.util.HashSet;
+import java.util.Set;
+
+/**
+ * JSON 消息流处理器
+ * 处理 VUE_PROJECT 类型的复杂流式响应，包含工具调用信息
+ */
+@Slf4j
+@Component
+public class JsonMessageStreamHandler {
+
+    /**
+     * 处理 TokenStream（VUE_PROJECT）
+     * 解析 JSON 消息并重组为完整的响应格式
+     *
+     * @param originFlux         原始流
+     * @param chatHistory        待写入的对话内容
+     * @return 处理后的流
+     */
+    public Flux<String> handle(Flux<String> originFlux, StringBuilder chatHistory) {
+        Set<String> seenToolIds = new HashSet<>();
+        return originFlux
+                .map(chunk -> handleJsonMessageChunk(chunk, chatHistory, seenToolIds))
+                .filter(StrUtil::isNotEmpty);
+    }
+
+    /**
+     * 解析并收集 TokenStream 数据
+     */
+    private String handleJsonMessageChunk(String chunk, StringBuilder chatHistoryStringBuilder, Set<String> seenToolIds) {
+        StreamMessage streamMessage = JSONUtil.toBean(chunk, StreamMessage.class);
+        StreamMessageTypeEnum typeEnum = StreamMessageTypeEnum.getEnumByValue(streamMessage.getType());
+        if (typeEnum == null) {
+            log.warn("不支持的消息类型: {}", streamMessage.getType());
+            return "";
+        }
+        return switch (typeEnum) {
+            case AI_RESPONSE -> {
+                AiResponseMessage aiMessage = JSONUtil.toBean(chunk, AiResponseMessage.class);
+                String data = StrUtil.nullToEmpty(aiMessage.getData());
+                // 正文同时发送给前端，并拼入本轮完整历史。
+                chatHistoryStringBuilder.append(data);
+                yield data;
+            }
+            case TOOL_REQUEST -> {
+                ToolRequestMessage toolRequestMessage = JSONUtil.toBean(chunk, ToolRequestMessage.class);
+                String toolId = toolRequestMessage.getId();
+                // 同一个工具 ID 可能收到多个请求分片，进度提示只发一次。
+                yield StrUtil.isNotBlank(toolId) && seenToolIds.add(toolId) ? "\n\n[选择工具] 写入文件\n\n" : "";
+            }
+            case TOOL_EXECUTED -> {
+                ToolExecutedMessage toolExecutedMessage = JSONUtil.toBean(chunk, ToolExecutedMessage.class);
+                JSONObject jsonObject = JSONUtil.parseObj(toolExecutedMessage.getArguments());
+                String relativeFilePath = jsonObject.getStr("relativeFilePath");
+                String suffix = FileUtil.getSuffix(relativeFilePath);
+                String content = jsonObject.getStr("content");
+                String result = String.format("""
+                        [工具调用] 写入文件 %s
+                        ```%s
+                        %s
+                        ```
+                        """, relativeFilePath, suffix, content);
+                // 将文件路径和代码块同时交给前端及历史记录，刷新后也能看到本轮生成内容。
+                String output = String.format("\n\n%s\n\n", result);
+                chatHistoryStringBuilder.append(output);
+                yield output;
+            }
+        };
+    }
+}

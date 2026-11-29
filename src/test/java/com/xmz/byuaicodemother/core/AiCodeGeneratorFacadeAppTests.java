@@ -42,6 +42,7 @@ class AiCodeGeneratorFacadeAppTests {
         generator = mock(AiCodeGeneratorService.class);
         AiCodeGeneratorServiceFactory factory = mock(AiCodeGeneratorServiceFactory.class);
         when(factory.getAiCodeGeneratorService(anyLong())).thenReturn(generator);
+        when(factory.getAiCodeGeneratorService(anyLong(), any(CodeGenTypeEnum.class))).thenReturn(generator);
         facade = new AiCodeGeneratorFacade();
         ReflectionTestUtils.setField(facade, "aiCodeGeneratorServiceFactory", factory);
     }
@@ -59,7 +60,7 @@ class AiCodeGeneratorFacadeAppTests {
     }
 
     @ParameterizedTest
-    @EnumSource(CodeGenTypeEnum.class)
+    @EnumSource(value = CodeGenTypeEnum.class, names = {"HTML", "MULTI_FILE"})
     void streamSavesEditsToEachAppDirectory(CodeGenTypeEnum type) throws Exception {
         long appId = newApp(type);
         long otherAppId = newApp(type);
@@ -96,7 +97,7 @@ class AiCodeGeneratorFacadeAppTests {
     }
 
     @ParameterizedTest
-    @EnumSource(CodeGenTypeEnum.class)
+    @EnumSource(value = CodeGenTypeEnum.class, names = {"HTML", "MULTI_FILE"})
     void completeHtmlIsSavedWhenTheReplyAlsoContainsAnExplanation(CodeGenTypeEnum type) throws Exception {
         long appId = newApp(type);
         Path appDir = root.resolve(type.getValue() + "_" + appId);
@@ -127,7 +128,7 @@ class AiCodeGeneratorFacadeAppTests {
     }
 
     @ParameterizedTest
-    @EnumSource(CodeGenTypeEnum.class)
+    @EnumSource(value = CodeGenTypeEnum.class, names = {"HTML", "MULTI_FILE"})
     void synchronousGenerationAlsoUsesTheAppId(CodeGenTypeEnum type) throws Exception {
         long appId = newApp(type);
         if (type == CodeGenTypeEnum.HTML) {
@@ -144,7 +145,7 @@ class AiCodeGeneratorFacadeAppTests {
     }
 
     @ParameterizedTest
-    @EnumSource(CodeGenTypeEnum.class)
+    @EnumSource(value = CodeGenTypeEnum.class, names = {"HTML", "MULTI_FILE"})
     void streamAndSavedCodePreserveInternalSpacesAndIndentation(CodeGenTypeEnum type) throws Exception {
         long appId = newApp(type);
         String html = "<html><pre>  甲  乙  \r\n\t  第二行  \n  </pre></html>";

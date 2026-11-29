@@ -101,7 +101,7 @@ class MultiFileStreamSaveTest {
 
     private AiCodeGeneratorFacade facadeWith(AiCodeGeneratorService service) {
         AiCodeGeneratorServiceFactory factory = mock(AiCodeGeneratorServiceFactory.class);
-        when(factory.getAiCodeGeneratorService(anyLong())).thenReturn(service);
+        when(factory.getAiCodeGeneratorService(anyLong(), eq(CodeGenTypeEnum.MULTI_FILE))).thenReturn(service);
         AiCodeGeneratorFacade facade = new AiCodeGeneratorFacade();
         ReflectionTestUtils.setField(facade, "aiCodeGeneratorServiceFactory", factory);
         return facade;

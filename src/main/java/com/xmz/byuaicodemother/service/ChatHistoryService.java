@@ -1,14 +1,16 @@
 package com.xmz.byuaicodemother.service;
 
 import com.mybatisflex.core.paginate.Page;
+import com.mybatisflex.core.query.QueryWrapper;
 import com.mybatisflex.core.service.IService;
-import com.xmz.byuaicodemother.model.dto.chathistory.ChatHistoryAdminQueryRequest;
+import com.xmz.byuaicodemother.model.dto.chathistory.ChatHistoryQueryRequest;
 import com.xmz.byuaicodemother.model.entity.ChatHistory;
 import com.xmz.byuaicodemother.model.entity.User;
-import com.xmz.byuaicodemother.model.enums.ChatHistoryMessageTypeEnum;
 import com.xmz.byuaicodemother.model.vo.ChatHistoryPageVO;
 import com.xmz.byuaicodemother.model.vo.ChatHistoryVO;
 import dev.langchain4j.memory.chat.MessageWindowChatMemory;
+
+import java.time.LocalDateTime;
 
 /**
  * 对话历史 服务层。
@@ -22,10 +24,7 @@ public interface ChatHistoryService extends IService<ChatHistory> {
      */
     int loadChatHistoryToMemory(Long appId, MessageWindowChatMemory chatMemory, int maxCount);
 
-    /**
-     * 由生成流程写入一条消息。userId 始终是本轮发起人，实际消息角色由 type 表示。
-     */
-    void addMessage(Long appId, Long userId, ChatHistoryMessageTypeEnum type, String message);
+    boolean addChatMessage(Long appId, String message, String messageType, Long userId);
 
     /**
      * 判断应用是否已有可见历史，生成流程用它防止重复发送初始化提示词。
@@ -33,17 +32,20 @@ public interface ChatHistoryService extends IService<ChatHistory> {
     boolean hasMessages(Long appId);
 
     /**
-     * 创建者或管理员加载单个应用最新 10 条，lastId 有值时加载它之前的消息。
+     * 创建者或管理员按游标查询单个应用的历史，优先使用 lastId 精确定位。
      */
-    ChatHistoryPageVO listAppHistory(Long appId, Long lastId, User loginUser);
+    ChatHistoryPageVO listAppChatHistoryByPage(Long appId, int pageSize, LocalDateTime lastCreateTime,
+                                              Long lastId, User loginUser);
 
     /**
      * 管理员按页码查询所有应用的消息，按时间从新到旧排列。
      */
-    Page<ChatHistoryVO> listHistoryByAdmin(ChatHistoryAdminQueryRequest request, User loginUser);
+    Page<ChatHistoryVO> listHistoryByAdmin(ChatHistoryQueryRequest request, User loginUser);
+
+    QueryWrapper getQueryWrapper(ChatHistoryQueryRequest request);
 
     /**
      * 随应用删除物理清理，包含此前已标记删除的消息。
      */
-    void deleteByAppId(Long appId);
+    boolean deleteByAppId(Long appId);
 }

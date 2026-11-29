@@ -72,6 +72,7 @@ public class AppController {
         Long appId = appDeployRequest.getAppId();
         ThrowUtils.throwIf(appId == null || appId <= 0, ErrorCode.PARAMS_ERROR, "应用 ID 不能为空");
         User loginUser = userService.getLoginUser(request);
+        // 应用归属、文件复制和数据库更新由 AppService 负责，接口返回访问地址。
         String deployUrl = appService.deployApp(appId, loginUser);
         return ResultUtils.success(deployUrl);
     }
@@ -83,9 +84,12 @@ public class AppController {
     public Flux<ServerSentEvent<Map<String, Object>>> chatToGenCode(@RequestParam(required = false) Long appId,
                                                                    @RequestParam(required = false) String message,
                                                                    HttpServletRequest request) {
+        // 开始 SSE 订阅后读取登录用户并调用服务，登录和生成异常共用下方的 error 分支。
         return Flux.defer(() -> appService.chatToGenCode(appId, message, userService.getLoginUser(request)))
+                // 前端从 d 字段逐片读取处理后的文本。
                 .map(chunk -> ServerSentEvent.<Map<String, Object>>builder()
                         .data(Map.of("d", chunk)).build())
+                // 服务层流正常结束后再发送 done，表示本轮响应处理完毕。
                 .concatWithValues(ServerSentEvent.<Map<String, Object>>builder().event("done").data(Map.of()).build())
                 .onErrorResume(error -> {
                     int code = error instanceof BusinessException businessException
