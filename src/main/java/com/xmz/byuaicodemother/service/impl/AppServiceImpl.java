@@ -133,12 +133,12 @@ public class AppServiceImpl extends ServiceImpl<AppMapper, App> implements AppSe
                         if (resultRecorded.compareAndSet(false, true)) {
                             String reason = error instanceof BusinessException
                                     ? error.getMessage() : "应用生成失败，请稍后重试";
-                            chatHistoryService.addMessage(id, userId, ChatHistoryMessageTypeEnum.ERROR, reason);
+                            chatHistoryService.addMessage(id, userId, ChatHistoryMessageTypeEnum.AI, "AI 回复失败：" + reason);
                         }
                     })
                     .doOnCancel(() -> {
                         if (resultRecorded.compareAndSet(false, true)) {
-                            chatHistoryService.addMessage(id, userId, ChatHistoryMessageTypeEnum.ERROR, "生成已中断");
+                            chatHistoryService.addMessage(id, userId, ChatHistoryMessageTypeEnum.AI, "生成已中断");
                         }
                     });
         }, activeAppOperations::remove, true);

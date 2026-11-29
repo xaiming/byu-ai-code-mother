@@ -70,7 +70,7 @@
 `tmp/code_output/multi_file_应用id/` 下的 `index.html`、`style.css` 和 `script.js`。
 同一应用后续生成复用该目录，不同应用使用各自目录；目录命名与 `deployKey` 分离。
 当前进程内同一应用同时只运行一轮生成，完成、失败或主动取消时释放占用。关闭对话页或 SSE 连接后，任务在服务端继续生成。
-每轮调用模型一次。局部修改会沿用已有文件，三个文件齐全后才写入。纯文字回复直接进入对话历史。
+每轮调用模型一次。多文件应用创建和修改时都要求模型输出完整的 HTML、CSS 和 JavaScript，保存器在三个文件齐全时写入。
 
 响应为 UTF-8 编码的 `text/event-stream`：
 
@@ -86,8 +86,8 @@ data:{}
 JSON 封装保留分片首尾空格、连续空格、制表符、换行和纯空白分片；前端直接拼接 `JSON.parse(event.data).d`，
 不要对分片执行 `trim()`，也不要过滤纯空白分片。保存文件时，现有解析器会裁掉代码块整体首尾的空白，
 代码内部的空格、缩进、换行及字符串中的空格保留。
-登录、权限、参数、生成或保存失败时返回 `error` 事件，其 `data` 是包含 `code` 和 `message` 的 JSON，
-失败流不会发送 `done`。生成接口的异步请求超时设置为 5 分钟。
+登录、权限、参数或模型流失败时返回 `error` 事件，其 `data` 是包含 `code` 和 `message` 的 JSON。
+流结束后的解析或保存异常写入后端日志，SSE 仍按教程发送 `done`。生成接口的异步请求超时设置为 5 分钟。
 前端收到 `done` 或 `error` 后应主动关闭连接，避免 EventSource 自动重连而重复生成。
 
 ```javascript
@@ -149,7 +149,7 @@ Nginx 预览入口允许无凭据跨域 GET / HEAD / OPTIONS，以支持前端�
 
 ### 一轮生成如何写入历史
 
-`AppServiceImpl.chatToGenCode` 校验应用归属，先写入 `user` 记录，再调用三参数的 `AiCodeGeneratorFacade.generateAndSaveCodeStream`。完整回复统一写入 `ai`，失败或取消写入 `error`，收尾释放应用占用。
+`AppServiceImpl.chatToGenCode` 校验应用归属，先写入 `user` 记录，再调用三参数的 `AiCodeGeneratorFacade.generateAndSaveCodeStream`。完整回复、模型流失败提示和取消提示写入 `ai`，收尾释放应用占用。
 
 LangChain4j 按应用 ID 使用 Redis 的 20 条消息窗口。创建该应用的 AI 服务实例时，如果 Redis 记忆为空，就从 MySQL 加载最近历史。`BYU_CHAT_MEMORY_TTL` 控制过期秒数，默认 604800 秒（7 天）。
 

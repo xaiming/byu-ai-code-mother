@@ -20,7 +20,6 @@ import com.xmz.byuaicodemother.model.entity.App;
 import com.xmz.byuaicodemother.model.entity.ChatHistory;
 import com.xmz.byuaicodemother.model.entity.User;
 import com.xmz.byuaicodemother.model.enums.CodeGenTypeEnum;
-import com.xmz.byuaicodemother.model.enums.ChatHistoryMessageTypeEnum;
 import com.xmz.byuaicodemother.model.vo.AppDeployVO;
 import com.xmz.byuaicodemother.service.AppDeploymentService;
 import com.xmz.byuaicodemother.service.AppService;
@@ -494,9 +493,9 @@ class AppControllerTests {
     }
 
     @Test
-    void textReplyIsSavedAsAiBeforeCompletionEvenOnTheFirstTurn() throws Exception {
-        String question = "你好";
-        String answer = "你好，有什么可以帮你？";
+    void codeResponseIsSavedAsAiBeforeCompletionEvenOnTheFirstTurn() throws Exception {
+        String question = "生成个人网站";
+        String answer = "```html\n<html></html>\n```\n```css\nbody {}\n```\n```js\nconsole.log(1);\n```";
         when(aiCodeGeneratorFacade.generateAndSaveCodeStream(question, CodeGenTypeEnum.MULTI_FILE, 10L))
                 .thenReturn(Flux.just(answer));
 
@@ -523,11 +522,11 @@ class AppControllerTests {
 
         JsonNode history = callHistory(10L, null, 1L).path("data").path("records");
         assertEquals(4, history.size());
-        assertEquals("error", history.get(0).path("messageType").asText());
+        assertEquals("ai", history.get(0).path("messageType").asText());
         assertEquals("生成已中断", history.get(0).path("message").asText());
         assertEquals("取消请求", history.get(1).path("message").asText());
-        assertEquals("error", history.get(2).path("messageType").asText());
-        assertEquals("应用生成失败，请稍后重试", history.get(2).path("message").asText());
+        assertEquals("ai", history.get(2).path("messageType").asText());
+        assertEquals("AI 回复失败：应用生成失败，请稍后重试", history.get(2).path("message").asText());
         assertEquals("失败请求", history.get(3).path("message").asText());
     }
 
@@ -566,7 +565,8 @@ class AppControllerTests {
         LocalDateTime now = LocalDateTime.of(2026, 11, 27, 9, 30);
         saveHistory(110L, 10L, 1L, now.minusSeconds(1), 0);
         saveHistory(100L, 20L, 2L, now, 0);
-        chatHistoryService.addMessage(10L, 1L, ChatHistoryMessageTypeEnum.ERROR, "生成失败");
+        assertTrue(chatHistoryService.save(ChatHistory.builder().appId(10L).userId(1L)
+                .messageType("error").message("生成失败").build()));
         String route = "/chatHistory/admin/list/page";
         assertCode(ErrorCode.NO_AUTH_ERROR, callApi(post(route), "{}", 1L));
         JsonNode all = callApi(post(route), "{\"pageSize\":2}", 3L).path("data");

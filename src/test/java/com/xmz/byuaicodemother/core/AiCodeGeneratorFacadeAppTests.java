@@ -14,7 +14,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
-import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.test.util.ReflectionTestUtils;
 import reactor.core.publisher.Flux;
 
@@ -97,60 +96,15 @@ class AiCodeGeneratorFacadeAppTests {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"css", "js", "both"})
-    void partialEditsReuseOtherFilesFromTheSameApp(String edit) throws Exception {
-        CodeGenTypeEnum type = CodeGenTypeEnum.MULTI_FILE;
-        long appId = newApp(type);
-        Path appDir = CodeFileSaverExecutor.executeSaver(completeResult(), type, appId).toPath();
-        String html = Files.readString(appDir.resolve("index.html"));
-        boolean editCss = !"js".equals(edit);
-        boolean editJs = !"css".equals(edit);
-        String css = "body { color: blue; }";
-        String script = "console.log('updated');";
-        String response = (editCss ? "```css\n" + css + "\n```\n" : "")
-                + (editJs ? "```js\n" + script + "\n```" : "");
-        when(generator.generateMultiFileCodeStream("修改指定文件")).thenReturn(Flux.just(response));
-
-        assertEquals(response, facade.generateAndSaveCodeStream("修改指定文件", type, appId)
-                .blockLast(Duration.ofSeconds(5)));
-        assertEquals(html, Files.readString(appDir.resolve("index.html")));
-        assertEquals(editCss ? css : "body {}", Files.readString(appDir.resolve("style.css")));
-        assertEquals(editJs ? script : "console.log('ok');", Files.readString(appDir.resolve("script.js")));
-        verify(generator).generateMultiFileCodeStream("修改指定文件");
-        verifyNoMoreInteractions(generator);
-    }
-
-    @ParameterizedTest
-    @EnumSource(CodeGenTypeEnum.class)
-    void replyWithAnHtmlExampleStreamsWithoutWritingWebsiteFiles(CodeGenTypeEnum type) {
-        long appId = newApp(type);
-        String answer = "标题的写法示例：\n```html\n<h1>网站标题</h1>\n```";
-        Flux<String> chunks = Flux.just(answer.substring(0, 10), answer.substring(10));
-        if (type == CodeGenTypeEnum.HTML) {
-            when(generator.generateHtmlCodeStream("你刚刚做了什么")).thenReturn(chunks);
-        } else {
-            when(generator.generateMultiFileCodeStream("你刚刚做了什么")).thenReturn(chunks);
-        }
-        String content = facade.generateAndSaveCodeStream("你刚刚做了什么", type, appId)
-                .reduce("", String::concat).block(Duration.ofSeconds(5));
-
-        assertEquals(answer, content);
-        assertFalse(Files.exists(root.resolve(type.getValue() + "_" + appId)));
-        if (type == CodeGenTypeEnum.HTML) {
-            verify(generator).generateHtmlCodeStream("你刚刚做了什么");
-        } else {
-            verify(generator).generateMultiFileCodeStream("你刚刚做了什么");
-        }
-        verifyNoMoreInteractions(generator);
-    }
-
-    @ParameterizedTest
     @EnumSource(CodeGenTypeEnum.class)
     void completeHtmlIsSavedWhenTheReplyAlsoContainsAnExplanation(CodeGenTypeEnum type) throws Exception {
         long appId = newApp(type);
         Path appDir = root.resolve(type.getValue() + "_" + appId);
         String html = "<!DOCTYPE html>\n<html lang=\"zh-CN\"><body><h1>小樱桃</h1></body></html>";
         String response = "已修改标题。\n```html\n" + html + "\n```";
+        if (type == CodeGenTypeEnum.MULTI_FILE) {
+            response += "\n```css\nbody {}\n```\n```javascript\nconsole.log('ok');\n```";
+        }
         Flux<String> chunks = Flux.just(response.substring(0, 7), response.substring(7));
         if (type == CodeGenTypeEnum.HTML) {
             when(generator.generateHtmlCodeStream("把林樱改为小樱桃")).thenReturn(chunks);
@@ -243,12 +197,17 @@ class AiCodeGeneratorFacadeAppTests {
     }
 
     @Test
-    void invalidAppIdsAreRejectedBeforeCallingModelOrSaving() {
+    void missingGenerationTypeIsRejectedBeforeCallingModel() {
+        assertThrows(BusinessException.class, () -> facade.generateAndSaveCode("创建", null, 1L));
+        assertThrows(BusinessException.class, () -> facade.generateAndSaveCodeStream("创建", null, 1L));
+        verifyNoInteractions(generator);
+    }
+
+    @Test
+    void invalidAppIdsAreRejectedBeforeSaving() {
         for (Long appId : new Long[] {null, 0L, -1L}) {
-            assertThrows(BusinessException.class, () -> facade.generateAndSaveCodeStream("创建", CodeGenTypeEnum.HTML, appId));
             assertThrows(BusinessException.class, () -> CodeFileSaverExecutor.executeSaver(completeResult(), CodeGenTypeEnum.MULTI_FILE, appId));
         }
-        verifyNoInteractions(generator);
     }
 
     private long newApp(CodeGenTypeEnum type) {

@@ -65,13 +65,13 @@ class MultiFileStreamSaveTest {
             "```html\n<html></html>\n```\n```css\nbody {}\n```",
             "```css\nbody {}\n```\n```js\nconsole.log(1);\n```"
     })
-    void incompleteOutputFailsWithoutAnotherModelRequest(String content) {
+    void incompleteOutputFinishesWithoutSavingOrRequestingTheModelAgain(String content) {
         long appId = IdUtil.getSnowflakeNextId();
         AiCodeGeneratorService service = mock(AiCodeGeneratorService.class);
         when(service.generateMultiFileCodeStream("测试页面")).thenReturn(Flux.just(content));
         AiCodeGeneratorFacade facade = facadeWith(service);
 
-        assertThrows(BusinessException.class, () -> facade.generateAndSaveCodeStream("测试页面", CodeGenTypeEnum.MULTI_FILE, appId)
+        assertEquals(List.of(content), facade.generateAndSaveCodeStream("测试页面", CodeGenTypeEnum.MULTI_FILE, appId)
                 .collectList().block(Duration.ofSeconds(15)));
         assertFalse(Files.exists(ROOT.resolve("multi_file_" + appId)));
         verify(service).generateMultiFileCodeStream("测试页面");

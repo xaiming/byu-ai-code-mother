@@ -30,7 +30,6 @@ import org.springframework.stereotype.Service;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.Arrays;
 import java.util.List;
 
 /**
@@ -45,6 +44,8 @@ public class ChatHistoryServiceImpl extends ServiceImpl<ChatHistoryMapper, ChatH
 
     private static final int APP_PAGE_SIZE = 10;
     private static final int ADMIN_MAX_PAGE_SIZE = 100;
+    private static final String LEGACY_CHAT_TYPE = "chat";
+    private static final String LEGACY_ERROR_TYPE = "error";
 
     @Resource
     private AppMapper appMapper;
@@ -69,7 +70,7 @@ public class ChatHistoryServiceImpl extends ServiceImpl<ChatHistoryMapper, ChatH
                     chatMemory.add(UserMessage.from(history.getMessage()));
                     loadedCount++;
                 } else if (ChatHistoryMessageTypeEnum.AI.getValue().equals(history.getMessageType())
-                        || ChatHistoryMessageTypeEnum.CHAT.getValue().equals(history.getMessageType())) {
+                        || LEGACY_CHAT_TYPE.equals(history.getMessageType())) {
                     chatMemory.add(AiMessage.from(history.getMessage()));
                     loadedCount++;
                 }
@@ -153,8 +154,8 @@ public class ChatHistoryServiceImpl extends ServiceImpl<ChatHistoryMapper, ChatH
                         || request.getPageSize() <= 0 || request.getPageSize() > ADMIN_MAX_PAGE_SIZE,
                 ErrorCode.PARAMS_ERROR, "分页参数不合法，每页最多 100 条");
         String type = request.getMessageType();
-        ThrowUtils.throwIf(StrUtil.isNotBlank(type) && Arrays.stream(ChatHistoryMessageTypeEnum.values())
-                        .noneMatch(value -> value.getValue().equals(type)),
+        ThrowUtils.throwIf(StrUtil.isNotBlank(type) && ChatHistoryMessageTypeEnum.getEnumByValue(type) == null
+                        && !LEGACY_CHAT_TYPE.equals(type) && !LEGACY_ERROR_TYPE.equals(type),
                 ErrorCode.PARAMS_ERROR, "消息类型不合法");
         QueryWrapper query = activeHistory().eq("appId", request.getAppId()).eq("userId", request.getUserId())
                 .eq("messageType", type, StrUtil.isNotBlank(type));
