@@ -1,7 +1,7 @@
 # 本地应用部署
 
 生成完成后调用部署接口，Service 将生成目录复制到发布目录，Nginx 从发布目录提供网站访问。
-当前支持 HTML 单文件与 HTML/CSS/JavaScript 多文件两种模式。
+支持 HTML 单文件、HTML/CSS/JavaScript 多文件和 Vue 工程模式。Vue 工程使用 Docker 的 `node:22-bookworm-slim` 镜像安装 npm 依赖并构建，生成和部署时需保持 Docker Desktop 运行。构建在独立临时目录中执行，生成 `dist/index.html` 后才替换预览产物。
 
 ## 1. 启动后端
 
@@ -71,6 +71,7 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File '.\scripts\Start-LocalNginx.ps1'
 | 网站服务 | `http://127.0.0.1:8081`，仅监听本机回环地址 |
 | 发布目录 | 项目根目录下的 `tmp/code_deploy` |
 | 生成预览 | `http://127.0.0.1:8082/{codeGenType}_{appId}/`，仅监听本机回环地址 |
+| Vue 工程预览 | `http://127.0.0.1:8082/vue_project_{appId}/dist/index.html` |
 | 生成目录 | 项目根目录下的 `tmp/code_output` |
 | 运行配置 | `tmp/nginx-local/conf/nginx.conf` |
 | Nginx 日志 | `tmp/nginx-local/logs` |
@@ -141,8 +142,8 @@ if (result.code === 0) {
 `AppServiceImpl.deployApp` 内部执行：
 
 1. 校验当前用户与应用归属，获取与生成流程共用的 appId 互斥。
-2. 检查生成目录，使用 `FileUtil.copyContent` 将目录内容复制到 `deployKey` 对应的发布目录。
-3. 更新数据库中的 `deployKey` 和 `deployedTime`，返回配置的访问地址。
+2. 检查生成目录。Vue 工程按第 7 期流程重新构建，选择其中的 `dist` 作为发布源。
+3. 使用 `FileUtil.copyContent` 把发布源复制到 `deployKey` 对应的目录，更新数据库中的 `deployKey` 和 `deployedTime`，返回访问地址。
 
 重复部署复用标识和网址，覆盖同名文件。数据库更新失败会返回错误，已经复制的文件留在原处。
 发布目录由 Nginx 提供访问。删除应用记录后，已复制的发布文件仍保留在磁盘上。
@@ -159,8 +160,8 @@ if (result.code === 0) {
 .\scripts\Test-LocalDeployment.ps1 -ApiBaseUrl 'http://127.0.0.1:18123/api'
 ```
 
-脚本会注册一个独立测试账号，创建应用并写入带明确标识的 HTML/CSS/JS 测试产物，随后调用真实部署接口。
-验证 HTML/CSS/JS 匿名访问、资源 MIME、编辑与发布隔离，以及重复部署地址稳定且内容更新。
+脚本会注册一个独立测试账号，按当前默认应用类型写入本地 Vue 或 HTML 测试工程，随后调用真实部署接口。
+验证构建后的 Vue 预览、发布资源的 MIME 类型、编辑与发布隔离，以及重复部署地址稳定且内容更新。
 该脚本不调用外部 AI。演示网站、应用和测试账号保留以便打开查看；每次运行会创建新的演示应用。
 
 结果记录在 `tmp/deployment-local/result.json`，测试账号凭据保存在同目录的 `credentials.json`，均被 Git 忽略。
@@ -171,6 +172,8 @@ if (result.code === 0) {
 
 ```powershell
 .\mvnw.cmd -Dtest=AppControllerTests,AiCodeGeneratorFacadeAppTests,UserServiceLoginStateTests,CodeParserTest,MultiFileStreamSaveTest test
+# 用真实 Docker 构建测试 Vue 工程，模型输出由测试模拟。
+.\mvnw.cmd '-Dbyu.vue.integration=true' '-Dtest=AppControllerTests#vueGenerationBuildsPreviewFilesWithTheRealBuilder' test
 .\scripts\Test-LocalPreview.ps1
 ```
 

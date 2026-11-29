@@ -59,7 +59,7 @@
 
 ## 应用生成
 
-这条生成链路参考上游[第 6 期提交 3818b73](https://github.com/liyupi/yu-ai-code-mother/commit/3818b73241d9d9880a4ea4a27d05a4db241eab43)。
+生成链路参考上游[第 6 期对话历史](https://github.com/liyupi/yu-ai-code-mother/commit/3818b73241d9d9880a4ea4a27d05a4db241eab43)和[第 7 期 Vue 工程预览和部署](https://github.com/liyupi/yu-ai-code-mother/commit/845a82c22ee83f3d00d225c079cfc6583e6974c5)。
 
 1. 调用 `/add`，提交 `initPrompt` 并取得应用 id。
 2. 对话页先查询下文的应用对话历史。仅当当前用户是创建者，且首次查询成功并返回空记录时，调用 `GET /api/app/chat/gen/code?appId=应用id`。省略 `message` 时，后端仅在该应用尚无历史的情况下使用数据库中的 `initPrompt`。
@@ -68,8 +68,8 @@
 生成服务仅允许创建者调用，代码生成类型以数据库记录为准。
 单文件输出到 `tmp/code_output/html_应用id/index.html`；多文件输出到
 `tmp/code_output/multi_file_应用id/` 下的 `index.html`、`style.css` 和 `script.js`。
-同一应用后续生成复用该目录，不同应用使用各自目录；目录命名与 `deployKey` 分离。
-当前进程内同一应用同时只运行一轮生成，完成、失败或主动取消时释放占用。关闭对话页或 SSE 连接后，任务在服务端继续生成。
+Vue 工程由工具写入 `tmp/code_output/vue_project_应用id/`。工具流结束后，`VueProjectBuilder` 安装依赖并构建 `dist`。同一应用后续生成复用原目录，发布时使用独立的 `deployKey`。
+当前进程内同一应用同时只运行一轮生成，完成、失败或取消时释放占用。流被取消时记录中断。
 每轮调用模型一次。多文件应用创建和修改时都要求模型输出完整的 HTML、CSS 和 JavaScript，保存器在三个文件齐全时写入。
 
 响应为 UTF-8 编码的 `text/event-stream`：
@@ -82,12 +82,12 @@ data:{}
 
 ```
 
-普通消息的 `data` 是 JSON，取出 `d` 后按顺序拼接。`done` 表示本轮回复已写入历史。
+普通消息的 `data` 是 JSON，取出 `d` 后按顺序拼接。`done` 表示本轮回复已写入历史，Vue 模式在构建通过且 `dist/index.html` 就绪后发出。
 JSON 封装保留分片首尾空格、连续空格、制表符、换行和纯空白分片；前端直接拼接 `JSON.parse(event.data).d`，
 不要对分片执行 `trim()`，也不要过滤纯空白分片。保存文件时，现有解析器会裁掉代码块整体首尾的空白，
 代码内部的空格、缩进、换行及字符串中的空格保留。
 登录、权限、参数或模型流失败时返回 `error` 事件，其 `data` 是包含 `code` 和 `message` 的 JSON。
-流结束后的解析或保存异常写入后端日志，SSE 仍按教程发送 `done`。生成接口的异步请求超时设置为 5 分钟。
+HTML 和多文件模式流结束后的解析或保存异常记录到后端日志。Vue 构建失败通过 SSE 返回 `error`。生成接口的异步请求超时设置为 10 分钟。
 前端收到 `done` 或 `error` 后应主动关闭连接，避免 EventSource 自动重连而重复生成。
 
 ```javascript
@@ -119,9 +119,10 @@ source.addEventListener('error', event => {
 http://127.0.0.1:8082/{codeGenType}_{appId}/           -> tmp/code_output/{codeGenType}_{appId}/index.html
 http://127.0.0.1:8082/{codeGenType}_{appId}/style.css  -> 同目录 style.css
 http://127.0.0.1:8082/{codeGenType}_{appId}/script.js  -> 同目录 script.js
+http://127.0.0.1:8082/vue_project_{appId}/dist/index.html -> Vue 构建产物入口
 ```
 
-在项目根目录运行 `./scripts/Start-LocalNginx.ps1`，将同时提供 8081 发布快照与 8082 生成目录预览。目录默认读取 `index.html`，不带尾部斜杠时由 Nginx 重定向到目录地址；前端预览 URL 保留尾部斜杠，以支持相对资源引用。预览仅匹配生成器使用的 `html_应用ID`、`multi_file_应用ID` 目录，不存在的文件返回真实 HTTP 404。
+在项目根目录运行 `./scripts/Start-LocalNginx.ps1`，将同时提供 8081 发布与 8082 预览。HTML 和多文件模式使用生成目录入口，Vue 模式通过 `dist/index.html` 和同目录下的相对资源预览。Vue 源码目录和未找到的文件返回 HTTP 404。
 
 文本资源按 MIME 类型和 UTF-8 返回，图片等二进制资源原样返回。预览使用 `Cache-Control: no-store`，并关闭 ETag 和基于修改时间的条件响应，后续生成重新读取 HTML、CSS 和 JS。目录列表关闭，隐藏路径及应用目录格式之外的路径不可访问。
 

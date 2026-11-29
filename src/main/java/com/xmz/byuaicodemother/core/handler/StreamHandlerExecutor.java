@@ -48,7 +48,7 @@ public class StreamHandlerExecutor {
             AtomicBoolean resultRecorded = new AtomicBoolean();
             // 处理器负责输出前端可显示的分片，并收集需要留在历史中的内容。
             Flux<String> response = switch (codeGenType) {
-                case VUE_PROJECT -> jsonMessageStreamHandler.handle(originFlux, history);
+                case VUE_PROJECT -> jsonMessageStreamHandler.handle(originFlux, history, appId);
                 case HTML, MULTI_FILE -> simpleTextStreamHandler.handle(originFlux, history);
             };
             // 正常结束时先保存完整回复，随后 Controller 才会发出 done。

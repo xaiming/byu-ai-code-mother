@@ -1,15 +1,20 @@
 package com.xmz.byuaicodemother.controller;
 
+import cn.hutool.core.util.IdUtil;
+import cn.hutool.json.JSONUtil;
 import com.mybatisflex.core.datasource.FlexDataSource;
 import com.mybatisflex.core.mybatis.FlexConfiguration;
 import com.mybatisflex.core.mybatis.FlexSqlSessionFactoryBuilder;
 import com.xmz.byuaicodemother.ai.AiCodeGeneratorService;
 import com.xmz.byuaicodemother.ai.AiCodeGeneratorServiceFactory;
+import com.xmz.byuaicodemother.ai.model.message.AiResponseMessage;
+import com.xmz.byuaicodemother.ai.tools.FileWriteTool;
 import com.xmz.byuaicodemother.aop.AuthInterceptor;
 import com.xmz.byuaicodemother.constant.AppConstant;
 import com.xmz.byuaicodemother.constant.UserConstant;
 import com.xmz.byuaicodemother.config.AppDeploymentProperties;
 import com.xmz.byuaicodemother.core.AiCodeGeneratorFacade;
+import com.xmz.byuaicodemother.core.builder.VueProjectBuilder;
 import com.xmz.byuaicodemother.core.handler.JsonMessageStreamHandler;
 import com.xmz.byuaicodemother.core.handler.StreamHandlerExecutor;
 import com.xmz.byuaicodemother.exception.BusinessException;
@@ -48,6 +53,7 @@ import org.mybatis.spring.transaction.SpringManagedTransactionFactory;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -68,6 +74,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 import reactor.core.Disposable;
 import reactor.core.publisher.Flux;
+import reactor.core.publisher.Sinks;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -76,9 +83,11 @@ import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 
@@ -99,6 +108,7 @@ class AppControllerTests {
     private ChatHistoryServiceImpl chatHistoryService;
     private MockMvc mockMvc;
     private AiCodeGeneratorFacade aiCodeGeneratorFacade;
+    private VueProjectBuilder vueProjectBuilder;
     private AppDeploymentProperties deploymentProperties;
     @TempDir
     private Path deploymentTemp;
@@ -161,9 +171,13 @@ class AppControllerTests {
         ReflectionTestUtils.setField(appService, "mapper", appMapper);
         ReflectionTestUtils.setField(appService, "userService", userService);
         ReflectionTestUtils.setField(appService, "aiCodeGeneratorFacade", aiCodeGeneratorFacade);
+        vueProjectBuilder = mock(VueProjectBuilder.class);
+        JsonMessageStreamHandler jsonMessageStreamHandler = new JsonMessageStreamHandler();
+        ReflectionTestUtils.setField(jsonMessageStreamHandler, "vueProjectBuilder", vueProjectBuilder);
         StreamHandlerExecutor streamHandlerExecutor = new StreamHandlerExecutor();
-        ReflectionTestUtils.setField(streamHandlerExecutor, "jsonMessageStreamHandler", new JsonMessageStreamHandler());
+        ReflectionTestUtils.setField(streamHandlerExecutor, "jsonMessageStreamHandler", jsonMessageStreamHandler);
         ReflectionTestUtils.setField(appService, "streamHandlerExecutor", streamHandlerExecutor);
+        ReflectionTestUtils.setField(appService, "vueProjectBuilder", vueProjectBuilder);
         ReflectionTestUtils.setField(appService, "deploymentProperties", deploymentProperties);
         ReflectionTestUtils.setField(appService, "chatHistoryService", chatHistoryService);
         AppController controller = new AppController();
@@ -584,7 +598,7 @@ class AppControllerTests {
     }
 
     @Test
-    void vueGenerationStreamsToolEventsAndRecordsOneCombinedReply() {
+    void vueGenerationStreamsToolEventsAndWaitsForTheBuildBeforeCompleting() throws Exception {
         long appId = 10L;
         String prompt = "生成 Vue 应用";
         CodeGenTypeEnum type = CodeGenTypeEnum.VUE_PROJECT;
@@ -631,20 +645,78 @@ class AppControllerTests {
             return tokens;
         });
 
-        List<String> chunks = appService.chatToGenCode(appId, prompt, User.builder().id(1L).build())
-                .collectList().block(Duration.ofSeconds(5));
+        Sinks.One<Boolean> build = Sinks.one();
+        String projectPath = Path.of(AppConstant.CODE_OUTPUT_ROOT_DIR, "vue_project_" + appId).toString();
+        when(vueProjectBuilder.buildProjectAsync(projectPath)).thenReturn(build.asMono());
+        var response = appService.chatToGenCode(appId, prompt, User.builder().id(1L).build())
+                .collectList().toFuture();
+        assertFalse(response.isDone());
+        verify(vueProjectBuilder).buildProjectAsync(projectPath);
+        assertEquals(Sinks.EmitResult.OK, build.tryEmitValue(true));
+        List<String> chunks = response.get(5, TimeUnit.SECONDS);
         assertNotNull(chunks);
-        assertEquals(3, chunks.size());
+        assertEquals(4, chunks.size());
         assertEquals("开始生成", chunks.getFirst());
         assertTrue(chunks.get(1).contains("[选择工具]"));
-        assertTrue(chunks.getLast().contains("src/App.vue"));
-        assertTrue(chunks.getLast().contains("<template>test</template>"));
+        assertTrue(chunks.get(2).contains("src/App.vue"));
+        assertTrue(chunks.get(2).contains("<template>test</template>"));
+        assertTrue(chunks.getLast().contains("正在构建 Vue 预览"));
         List<ChatHistory> history = chatHistoryService.list();
         assertEquals(2, history.size());
         assertTrue(history.stream().anyMatch(row -> "user".equals(row.getMessageType()) && prompt.equals(row.getMessage())));
         assertTrue(history.stream().anyMatch(row -> "ai".equals(row.getMessageType())
-                && (chunks.getFirst() + chunks.getLast()).equals(row.getMessage())));
+                && (chunks.getFirst() + chunks.get(2)).equals(row.getMessage())));
         verify(tokens).start();
+    }
+
+    @Test
+    @EnabledIfSystemProperty(named = "byu.vue.integration", matches = "true")
+    void vueGenerationBuildsPreviewFilesWithTheRealBuilder() throws Exception {
+        long appId = IdUtil.getSnowflakeNextId();
+        String prompt = "生成 Vue 构建测试工程";
+        CodeGenTypeEnum type = CodeGenTypeEnum.VUE_PROJECT;
+        assertTrue(appService.save(App.builder().id(appId).userId(1L).appName(prompt).initPrompt(prompt)
+                .codeGenType(type.getValue()).priority(0).build()));
+        Path outputRoot = Files.createDirectories(Path.of(AppConstant.CODE_OUTPUT_ROOT_DIR)).toRealPath();
+        Path project = Files.createDirectory(outputRoot.resolve("vue_project_" + appId));
+        var tool = new FileWriteTool();
+        when(aiCodeGeneratorFacade.generateAndSaveCodeStream(prompt, type, appId)).thenReturn(Flux.defer(() -> {
+            assertTrue(tool.writeFile("package.json", """
+                    {"name":"byu-vue-build-fixture","private":true,"type":"module",
+                     "scripts":{"build":"vite build"},"dependencies":{"vue":"3.5.17"},
+                     "devDependencies":{"vite":"7.0.0"}}
+                    """, appId).startsWith("文件写入成功"));
+            assertTrue(tool.writeFile("index.html", """
+                    <!doctype html><html><meta charset="utf-8"><div id="app"></div>
+                    <script type="module" src="./main.js"></script></html>
+                    """, appId).startsWith("文件写入成功"));
+            assertTrue(tool.writeFile("main.js", """
+                    import { createApp, h } from 'vue'
+                    createApp({ render: () => h('h1', 'Vue 构建联调') }).mount('#app')
+                    """, appId).startsWith("文件写入成功"));
+            return Flux.just(JSONUtil.toJsonStr(new AiResponseMessage("工程文件已写入")));
+        }));
+        var actualBuilder = new VueProjectBuilder();
+        when(vueProjectBuilder.buildProjectAsync(project.toString()))
+                .thenAnswer(invocation -> actualBuilder.buildProjectAsync(invocation.getArgument(0)));
+
+        try {
+            String events = appService.chatToGenCode(appId, prompt, User.builder().id(1L).build())
+                    .collectList().map(chunks -> String.join("", chunks)).block(Duration.ofMinutes(5));
+            assertNotNull(events);
+            assertTrue(events.contains("正在构建 Vue 预览"));
+            assertTrue(Files.readString(project.resolve("dist/index.html")).contains("./assets/"));
+            JsonNode history = callHistory(appId, null, 1L).path("data");
+            assertTrue(history.path("hasGeneratedCode").asBoolean());
+            assertEquals("工程文件已写入", history.path("records").get(0).path("message").asText());
+        } finally {
+            assertEquals(outputRoot, project.toRealPath().getParent());
+            try (var paths = Files.walk(project)) {
+                for (Path path : paths.sorted(Comparator.reverseOrder()).toList()) {
+                    Files.delete(path);
+                }
+            }
+        }
     }
 
     @Test
@@ -792,6 +864,28 @@ class AppControllerTests {
     void deploymentRequiresLoginOwnershipAndValidId(long appId, Long userId, int code) throws Exception {
         assertEquals(code, call("/deploy", "{\"appId\":" + appId + "}", userId).path("code").asInt());
         assertFalse(Files.exists(deploymentProperties.getPublishRoot()));
+    }
+
+    @Test
+    void vueDeploymentBuildsAndPublishesOnlyDist() throws Exception {
+        appService.updateById(App.builder().id(10L).codeGenType(CodeGenTypeEnum.VUE_PROJECT.getValue()).build());
+        Path source = deploymentProperties.getSourceRoot().resolve("vue_project_10");
+        Files.createDirectories(source.resolve("src"));
+        Files.writeString(source.resolve("package.json"), "{}");
+        Files.writeString(source.resolve("src/App.vue"), "<template>源码</template>");
+        when(vueProjectBuilder.buildProject(source.toRealPath().toString())).thenAnswer(invocation -> {
+            Path dist = Files.createDirectories(source.resolve("dist"));
+            Files.writeString(dist.resolve("index.html"), "<html>构建产物</html>");
+            return true;
+        });
+
+        JsonNode response = call("/deploy", "{\"appId\":10}", 1L);
+        assertEquals(0, response.path("code").asInt(), response.toString());
+        Path published = deploymentProperties.getPublishRoot().resolve(appService.getById(10L).getDeployKey());
+        assertEquals("<html>构建产物</html>", Files.readString(published.resolve("index.html")));
+        assertFalse(Files.exists(published.resolve("package.json")));
+        assertFalse(Files.exists(published.resolve("src")));
+        assertFalse(Files.exists(published.resolve("dist")));
     }
 
     @Test

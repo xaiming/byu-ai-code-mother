@@ -12,13 +12,15 @@ export const PREVIEW_BASE_URL = (
 export const FEATURED_PRIORITY = 99
 export const USER_PAGE_SIZES = [6, 12, 20]
 export const CODE_GEN_OPTIONS = [
+  { label: 'Vue 工程', value: 'vue_project' },
   { label: '多文件网站', value: 'multi_file' },
   { label: '单文件 HTML', value: 'html' },
 ]
 
 export function getPreviewUrl(app: API.AppVO) {
   if (!app.id || !app.codeGenType) return ''
-  return `${PREVIEW_BASE_URL}/${encodeURIComponent(app.codeGenType)}_${encodeURIComponent(app.id)}/`
+  const baseUrl = `${PREVIEW_BASE_URL}/${encodeURIComponent(app.codeGenType)}_${encodeURIComponent(app.id)}/`
+  return app.codeGenType === 'vue_project' ? `${baseUrl}dist/index.html` : baseUrl
 }
 
 export function httpUrl(value?: string) {

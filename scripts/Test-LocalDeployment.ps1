@@ -1,6 +1,8 @@
+#requires -Version 7.0
 [CmdletBinding()]
 param(
-    [string]$ApiBaseUrl = 'http://127.0.0.1:8123/api'
+    [string]$ApiBaseUrl = 'http://127.0.0.1:8123/api',
+    [string]$PreviewBaseUrl = 'http://127.0.0.1:8082'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -26,8 +28,11 @@ Invoke-DeploymentApi '/user/register' @{ userAccount = $account; userPassword = 
 Invoke-DeploymentApi '/user/login' @{ userAccount = $account; userPassword = $password } | Out-Null
 $appId = [string](Invoke-DeploymentApi '/app/add' @{ initPrompt = '本地部署链路验证网站' })
 if ($appId -notmatch '^\d+$') { throw 'API returned an invalid application id.' }
+$app = Invoke-DeploymentApi "/app/get/vo?id=$appId" @{}
+$isVue = $app.codeGenType -eq 'vue_project'
+if ($app.codeGenType -notin @('multi_file', 'html', 'vue_project')) { throw 'Unsupported fixture application type.' }
 $outputRoot = [IO.Path]::GetFullPath((Join-Path $workspaceRoot 'tmp/code_output'))
-$source = [IO.Path]::GetFullPath((Join-Path $outputRoot "multi_file_$appId"))
+$source = [IO.Path]::GetFullPath((Join-Path $outputRoot "$($app.codeGenType)_$appId"))
 if (-not $source.StartsWith($outputRoot + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) {
     throw 'The generated source path is outside the workspace output root.'
 }
@@ -57,6 +62,24 @@ $html = @'
 '@
 $css = 'body{margin:0;background:#edf2f7;color:#172b4d;font:18px/1.7 system-ui}main{max-width:720px;margin:12vh auto;padding:40px;background:white;border-radius:20px}.label{color:#2563eb;letter-spacing:2px}button{padding:12px 22px;background:#2563eb;color:white;border:0;border-radius:8px;cursor:pointer}'
 $javascript = "document.getElementById('status').textContent='JavaScript 已加载';document.getElementById('demo-button').onclick=()=>{document.getElementById('status').textContent='交互验证成功';};"
+if ($isVue) {
+    $html = $html.Replace('<link rel="stylesheet" href="./style.css">', '').Replace('<script src="./script.js">', '<script type="module" src="./script.js">')
+    $javascript = @'
+import { createApp } from 'vue'
+import App from './src/App.vue'
+import './style.css'
+createApp(App).mount('#status')
+document.getElementById('demo-button').onclick = () => {
+  document.getElementById('status').textContent = '交互验证成功'
+}
+'@
+    $package = '{"name":"byu-vue-deployment-check","private":true,"type":"module","scripts":{"build":"vite build"},"dependencies":{"vue":"3.5.17"},"devDependencies":{"vite":"7.0.0","@vitejs/plugin-vue":"6.0.0"}}'
+    $viteConfig = "import { defineConfig } from 'vite'; import vue from '@vitejs/plugin-vue'; export default defineConfig({ base: './', plugins: [vue()] });"
+    New-Item -ItemType Directory -Path (Join-Path $source 'src') | Out-Null
+    [IO.File]::WriteAllText((Join-Path $source 'package.json'), $package, $utf8)
+    [IO.File]::WriteAllText((Join-Path $source 'vite.config.js'), $viteConfig, $utf8)
+    [IO.File]::WriteAllText((Join-Path $source 'src/App.vue'), '<template><span>JavaScript 已加载</span></template>', $utf8)
+}
 [IO.File]::WriteAllText((Join-Path $source 'index.html'), $html, $utf8)
 [IO.File]::WriteAllText((Join-Path $source 'style.css'), $css, $utf8)
 [IO.File]::WriteAllText((Join-Path $source 'script.js'), $javascript, $utf8)
@@ -64,12 +87,25 @@ $javascript = "document.getElementById('status').textContent='JavaScript 已加�
 $first = Invoke-DeploymentApi '/app/deploy' @{ appId = $appId }
 $site = Invoke-WebRequest -Uri $first
 if ($site.StatusCode -ne 200 -or -not $site.Content.Contains('版本一')) { throw 'Published HTML could not be verified.' }
-$cssResponse = Invoke-WebRequest -Uri ([uri]::new([uri]$first, 'style.css'))
-$jsResponse = Invoke-WebRequest -Uri ([uri]::new([uri]$first, 'script.js'))
-if (-not ([string]$cssResponse.Headers['Content-Type']).Contains('text/css') -or $cssResponse.Content -ne $css) {
+$cssPath = 'style.css'
+$jsPath = 'script.js'
+$previewUrl = $null
+if ($isVue) {
+    $cssPath = [regex]::Match($site.Content, 'href="(\./assets/[^"/]+\.css)"').Groups[1].Value
+    $jsPath = [regex]::Match($site.Content, 'src="(\./assets/[^"/]+\.js)"').Groups[1].Value
+    if (!$cssPath -or !$jsPath) { throw 'Vite did not emit relative asset URLs.' }
+    $previewUrl = $PreviewBaseUrl.TrimEnd('/') + "/vue_project_$appId/dist/index.html"
+    if (-not (Invoke-WebRequest -Uri $previewUrl).Content.Contains('版本一')) { throw 'Built Vue preview could not be verified.' }
+    foreach ($privateUrl in @([uri]::new([uri]$first, 'package.json'), [uri]::new([uri]$previewUrl, '../src/App.vue'))) {
+        if ((Invoke-WebRequest -Uri $privateUrl -SkipHttpErrorCheck).StatusCode -ne 404) { throw 'Vue source is publicly accessible.' }
+    }
+}
+$cssResponse = Invoke-WebRequest -Uri ([uri]::new([uri]$first, $cssPath))
+$jsResponse = Invoke-WebRequest -Uri ([uri]::new([uri]$first, $jsPath))
+if (-not ([string]$cssResponse.Headers['Content-Type']).Contains('text/css') -or (!$isVue -and $cssResponse.Content -ne $css)) {
     throw 'CSS content or MIME type is incorrect.'
 }
-if (-not ([string]$jsResponse.Headers['Content-Type']).Contains('javascript') -or $jsResponse.Content -ne $javascript) {
+if (-not ([string]$jsResponse.Headers['Content-Type']).Contains('javascript') -or (!$isVue -and $jsResponse.Content -ne $javascript)) {
     throw 'JavaScript content or MIME type is incorrect.'
 }
 
@@ -94,6 +130,7 @@ $result = @{
     appId = $appId
     deployKey = $details.deployKey
     deployUrl = $second
+    previewUrl = $previewUrl
     html = '200 OK'
     css = '200 OK, text/css'
     javascript = '200 OK, JavaScript MIME'

@@ -164,6 +164,9 @@ public class ChatHistoryServiceImpl extends ServiceImpl<ChatHistoryMapper, ChatH
             return false;
         }
         Path directory = Path.of(AppConstant.CODE_OUTPUT_ROOT_DIR, type.getValue() + "_" + app.getId());
+        if (type == CodeGenTypeEnum.VUE_PROJECT) {
+            return Files.isRegularFile(directory.resolve("dist/index.html"));
+        }
         return Files.isRegularFile(directory.resolve("index.html"))
                 && (type == CodeGenTypeEnum.HTML || (Files.isRegularFile(directory.resolve("style.css"))
                         && Files.isRegularFile(directory.resolve("script.js"))));

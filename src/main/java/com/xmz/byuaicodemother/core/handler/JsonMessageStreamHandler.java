@@ -5,10 +5,17 @@ import cn.hutool.core.util.StrUtil;
 import cn.hutool.json.JSONObject;
 import cn.hutool.json.JSONUtil;
 import com.xmz.byuaicodemother.ai.model.message.*;
+import com.xmz.byuaicodemother.constant.AppConstant;
+import com.xmz.byuaicodemother.core.builder.VueProjectBuilder;
+import com.xmz.byuaicodemother.exception.BusinessException;
+import com.xmz.byuaicodemother.exception.ErrorCode;
+import jakarta.annotation.Resource;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 import reactor.core.publisher.Flux;
+import reactor.core.publisher.Mono;
 
+import java.nio.file.Path;
 import java.util.HashSet;
 import java.util.Set;
 
@@ -20,19 +27,29 @@ import java.util.Set;
 @Component
 public class JsonMessageStreamHandler {
 
+    @Resource
+    private VueProjectBuilder vueProjectBuilder;
+
     /**
      * 处理 TokenStream（VUE_PROJECT）
      * 解析 JSON 消息并重组为完整的响应格式
      *
      * @param originFlux         原始流
      * @param chatHistory        待写入的对话内容
+     * @param appId              应用 ID
      * @return 处理后的流
      */
-    public Flux<String> handle(Flux<String> originFlux, StringBuilder chatHistory) {
+    public Flux<String> handle(Flux<String> originFlux, StringBuilder chatHistory, long appId) {
         Set<String> seenToolIds = new HashSet<>();
+        String projectPath = Path.of(AppConstant.CODE_OUTPUT_ROOT_DIR, "vue_project_" + appId).toString();
         return originFlux
                 .map(chunk -> handleJsonMessageChunk(chunk, chatHistory, seenToolIds))
-                .filter(StrUtil::isNotEmpty);
+                .filter(StrUtil::isNotEmpty)
+                // 工具流结束后异步构建，dist 就绪后再让 Controller 发出 done。
+                .concatWithValues("\n\n正在构建 Vue 预览…\n\n")
+                .concatWith(Mono.defer(() -> vueProjectBuilder.buildProjectAsync(projectPath)
+                        .flatMap(success -> success ? Mono.<String>empty()
+                                : Mono.error(new BusinessException(ErrorCode.SYSTEM_ERROR, "Vue 项目构建失败，请查看后端日志")))));
     }
 
     /**

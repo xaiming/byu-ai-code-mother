@@ -386,7 +386,9 @@ async function deploy() {
   deploying.value = true
   const id = app.value.id
   try {
-    const { data } = await appControllerDeployApp({ appId: id })
+    // Vue 发布前会重新安装依赖并构建，等待服务端返回发布地址。
+    const options = app.value.codeGenType === 'vue_project' ? { timeout: 300000 } : undefined
+    const { data } = await appControllerDeployApp({ appId: id }, options)
     const url = unwrap(data)
     if (!httpUrl(url)) throw new Error('部署接口未返回有效的访问地址，请重试')
     if (app.value?.id !== id) return

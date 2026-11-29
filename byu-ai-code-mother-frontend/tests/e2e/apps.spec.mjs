@@ -325,6 +325,16 @@ test('创建、自动流式生成、完成后预览、部署、刷新不重复�
   await expect(page.locator('.message-content').last()).toContainText('网站代码已生成')
 })
 
+test('Vue 工程预览读取 dist，已有产物时可部署', async ({ page }) => {
+  await mockApi(page, { app: { codeGenType: 'vue_project' }, history: completedHistory() })
+  await page.goto(`/app/chat/${APP_ID}`)
+  await expect(page.locator('iframe')).toHaveAttribute(
+    'src',
+    new RegExp(`:8082/vue_project_${APP_ID}/dist/index\\.html`),
+  )
+  await expect(page.getByRole('button', { name: '部署应用', exact: true })).toBeEnabled()
+})
+
 for (const [mode, text] of [
   ['error', '文件保存失败'],
   ['eof', '生成连接意外中断'],

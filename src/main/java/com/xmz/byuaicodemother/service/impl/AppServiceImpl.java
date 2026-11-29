@@ -14,6 +14,7 @@ import com.xmz.byuaicodemother.config.AppDeploymentProperties;
 import com.xmz.byuaicodemother.constant.AppConstant;
 import com.xmz.byuaicodemother.constant.UserConstant;
 import com.xmz.byuaicodemother.core.AiCodeGeneratorFacade;
+import com.xmz.byuaicodemother.core.builder.VueProjectBuilder;
 import com.xmz.byuaicodemother.core.handler.StreamHandlerExecutor;
 import com.xmz.byuaicodemother.exception.BusinessException;
 import com.xmz.byuaicodemother.exception.ErrorCode;
@@ -76,6 +77,9 @@ public class AppServiceImpl extends ServiceImpl<AppMapper, App> implements AppSe
     private AiCodeGeneratorFacade aiCodeGeneratorFacade;
     @Resource
     private StreamHandlerExecutor streamHandlerExecutor;
+
+    @Resource
+    private VueProjectBuilder vueProjectBuilder;
 
     @Resource
     private AppDeploymentProperties deploymentProperties;
@@ -178,6 +182,14 @@ public class AppServiceImpl extends ServiceImpl<AppMapper, App> implements AppSe
             ThrowUtils.throwIf(publishRoot.startsWith(sourceRoot) || sourceRoot.startsWith(publishRoot),
                     ErrorCode.SYSTEM_ERROR, "生成目录与发布目录不能重叠");
             source = sourceRoot.resolve(source.getFileName());
+            if (type == CodeGenTypeEnum.VUE_PROJECT) {
+                // 教程在发布前再构建一次，发布目录只复制 dist 产物。
+                boolean built = vueProjectBuilder.buildProject(source.toString());
+                ThrowUtils.throwIf(!built, ErrorCode.SYSTEM_ERROR, "Vue 项目构建失败，请重试");
+                source = source.resolve("dist");
+                ThrowUtils.throwIf(!Files.isRegularFile(source.resolve("index.html"), LinkOption.NOFOLLOW_LINKS),
+                        ErrorCode.SYSTEM_ERROR, "Vue 项目构建完成但未生成 dist/index.html");
+            }
             validateDeployDirectory(source);
 
             // 5. 把现有生成文件复制到部署标识对应的目录，覆盖同名文件。

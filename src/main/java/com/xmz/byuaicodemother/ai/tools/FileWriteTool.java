@@ -7,9 +7,10 @@ import dev.langchain4j.agent.tool.ToolMemoryId;
 import lombok.extern.slf4j.Slf4j;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
-import java.nio.file.Paths;
 import java.nio.file.StandardOpenOption;
 
 /**
@@ -28,29 +29,33 @@ public class FileWriteTool {
             @ToolMemoryId Long appId
     ) {
         try {
-            Path path = Paths.get(relativeFilePath);
-            if (!path.isAbsolute()) {
-                // 相对路径处理，创建基于 appId 的项目目录
-                String projectDirName = "vue_project_" + appId;
-                Path projectRoot = Paths.get(AppConstant.CODE_OUTPUT_ROOT_DIR, projectDirName);
-                path = projectRoot.resolve(relativeFilePath);
+            if (appId == null || appId <= 0 || relativeFilePath == null || content == null) {
+                return "文件写入失败：需要应用 ID、工程相对路径和内容";
             }
-            // 创建父目录（如果不存在）
-            Path parentDir = path.getParent();
-            if (parentDir != null) {
-                Files.createDirectories(parentDir);
+
+            Path relative = Path.of(relativeFilePath).normalize();
+            String firstSegment = relative.getName(0).toString();
+            if (relative.getRoot() != null || firstSegment.isEmpty() || firstSegment.equals("..")
+                    || firstSegment.equalsIgnoreCase("dist") || firstSegment.equalsIgnoreCase("node_modules")) {
+                return "文件写入失败：请使用 Vue 工程内的源码相对路径";
             }
-            // 写入文件内容
-            Files.write(path, content.getBytes(),
-                    StandardOpenOption.CREATE,
-                    StandardOpenOption.TRUNCATE_EXISTING);
-            log.info("成功写入文件: {}", path.toAbsolutePath());
-            // 注意要返回相对路径，不能让 AI 把文件绝对路径返回给用户
+            Path generatedRoot = Files.createDirectories(Path.of(AppConstant.CODE_OUTPUT_ROOT_DIR)).toRealPath();
+            Path projectRoot = generatedRoot.resolve("vue_project_" + appId);
+            Path path = projectRoot.resolve(relative);
+            for (Path current = path; !current.equals(generatedRoot); current = current.getParent()) {
+                if (Files.exists(current, LinkOption.NOFOLLOW_LINKS)
+                        && (!current.toRealPath().equals(current) || Files.isSymbolicLink(current))) {
+                    return "文件写入失败：工程路径包含链接";
+                }
+            }
+            Files.createDirectories(path.getParent());
+            Files.writeString(path, content, StandardCharsets.UTF_8, StandardOpenOption.CREATE,
+                    StandardOpenOption.TRUNCATE_EXISTING, LinkOption.NOFOLLOW_LINKS);
+            log.info("成功写入 Vue 工程文件，appId={}，文件={}", appId, relative);
             return "文件写入成功: " + relativeFilePath;
-        } catch (IOException e) {
-            String errorMessage = "文件写入失败: " + relativeFilePath + ", 错误: " + e.getMessage();
-            log.error(errorMessage, e);
-            return errorMessage;
+        } catch (IOException | IllegalArgumentException e) {
+            log.error("Vue 工程文件写入失败，appId={}", appId, e);
+            return "文件写入失败: " + relativeFilePath;
         }
     }
 }
