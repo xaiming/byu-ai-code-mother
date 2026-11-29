@@ -62,10 +62,10 @@ $javascript = "document.getElementById('status').textContent='JavaScript 已加�
 [IO.File]::WriteAllText((Join-Path $source 'script.js'), $javascript, $utf8)
 
 $first = Invoke-DeploymentApi '/app/deploy' @{ appId = $appId }
-$site = Invoke-WebRequest -Uri $first.deployUrl
+$site = Invoke-WebRequest -Uri $first
 if ($site.StatusCode -ne 200 -or -not $site.Content.Contains('版本一')) { throw 'Published HTML could not be verified.' }
-$cssResponse = Invoke-WebRequest -Uri ([uri]::new([uri]$first.deployUrl, 'style.css'))
-$jsResponse = Invoke-WebRequest -Uri ([uri]::new([uri]$first.deployUrl, 'script.js'))
+$cssResponse = Invoke-WebRequest -Uri ([uri]::new([uri]$first, 'style.css'))
+$jsResponse = Invoke-WebRequest -Uri ([uri]::new([uri]$first, 'script.js'))
 if (-not ([string]$cssResponse.Headers['Content-Type']).Contains('text/css') -or $cssResponse.Content -ne $css) {
     throw 'CSS content or MIME type is incorrect.'
 }
@@ -74,24 +74,26 @@ if (-not ([string]$jsResponse.Headers['Content-Type']).Contains('javascript') -o
 }
 
 [IO.File]::WriteAllText((Join-Path $source 'index.html'), $html.Replace('版本一', '版本二'), $utf8)
-if (-not (Invoke-WebRequest -Uri $first.deployUrl).Content.Contains('版本一')) {
+if (-not (Invoke-WebRequest -Uri $first).Content.Contains('版本一')) {
     throw 'Editing source files must not change the published site.'
 }
 $second = Invoke-DeploymentApi '/app/deploy' @{ appId = $appId }
-if ($second.deployUrl -ne $first.deployUrl -or $second.deployKey -ne $first.deployKey) {
+if ($second -ne $first) {
     throw 'Redeployment changed the stable site URL.'
 }
-if (-not (Invoke-WebRequest -Uri $second.deployUrl).Content.Contains('版本二')) { throw 'Redeployment did not update the site.' }
+if (-not (Invoke-WebRequest -Uri $second).Content.Contains('版本二')) { throw 'Redeployment did not update the site.' }
 $details = Invoke-DeploymentApi "/app/get/vo?id=$appId" @{}
-if ($details.deployUrl -ne $second.deployUrl) { throw 'App details did not return the deployment URL.' }
+if ($details.deployUrl -ne $second -or $details.deployKey -notmatch '^[a-zA-Z0-9]{6}$' -or !$details.deployedTime) {
+    throw 'App details did not return the expected deployment metadata.'
+}
 
 # 测试账号由本脚本创建；凭据仅写入被 Git 忽略的本地文件，不输出到终端。
 @{ userAccount = $account; userPassword = $password; apiBaseUrl = $ApiBaseUrl } |
     ConvertTo-Json | Set-Content -LiteralPath (Join-Path $runtimeRoot 'credentials.json') -Encoding utf8
 $result = @{
     appId = $appId
-    deployKey = $second.deployKey
-    deployUrl = $second.deployUrl
+    deployKey = $details.deployKey
+    deployUrl = $second
     html = '200 OK'
     css = '200 OK, text/css'
     javascript = '200 OK, JavaScript MIME'

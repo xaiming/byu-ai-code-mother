@@ -43,13 +43,6 @@ declare namespace API {
     appId?: string
   }
 
-  type AppDeployVO = {
-    appId?: string
-    deployKey?: string
-    deployUrl?: string
-    deployedTime?: string
-  }
-
   type AppQueryRequest = {
     pageNum?: number
     pageSize?: number
@@ -94,9 +87,9 @@ declare namespace API {
     message?: string
   }
 
-  type BaseResponseAppDeployVO = {
+  type BaseResponseString = {
     code?: number
-    data?: AppDeployVO
+    data?: string
     message?: string
   }
 

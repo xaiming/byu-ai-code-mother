@@ -1,6 +1,6 @@
 # 本地应用部署
 
-生成完成后调用部署接口，Service 将完整生成结果复制为发布快照，Nginx 从发布目录提供网站访问。
+生成完成后调用部署接口，Service 将生成目录复制到发布目录，Nginx 从发布目录提供网站访问。
 当前支持 HTML 单文件与 HTML/CSS/JavaScript 多文件两种模式。
 
 ## 1. 启动后端
@@ -95,7 +95,7 @@ $env:APP_DEPLOY_BASE_URL = 'http://127.0.0.1:8083'
 
 ## 3. 调用部署接口
 
-用户登录后，生成接口收到 `done` 即可部署。前端沿用登录 Cookie：
+用户登录且生成目录存在时可以调用部署接口。前端沿用登录 Cookie：
 
 ```http
 POST /api/app/deploy
@@ -109,19 +109,14 @@ Content-Type: application/json
 ```json
 {
   "code": 0,
-  "data": {
-    "appId": "应用id",
-    "deployKey": "服务端生成的部署标识",
-    "deployUrl": "http://127.0.0.1:8081/部署标识/",
-    "deployedTime": "2026-11-16T21:00:00"
-  },
-  "message": "部署成功"
+  "data": "http://127.0.0.1:8081/部署标识/",
+  "message": "ok"
 }
 ```
 
 只允许应用创建者部署。客户端只提交 appId，目录、部署标识、代码类型都由服务端确定。
-不存在、已删除、生成文件不完整、正在生成或部署的应用会被拒绝。
-AppVO 的 `deployUrl` 同步返回当前已发布网站的访问地址。
+不存在、已删除、尚无生成目录、正在生成或部署的应用会被拒绝。
+首次部署生成 6 位字母数字标识。应用详情返回 `deployKey`、`deployedTime` 和当前发布地址 `deployUrl`。
 
 前端可以按以下方式调用（apiBase 根据实际运行端口配置）：
 
@@ -135,31 +130,22 @@ const response = await fetch(`${apiBase}/app/deploy`, {
 const result = await response.json()
 if (result.code === 0) {
   // 显示链接与“复制链接”按钮，用户点击链接打开网站。
-  deployUrl.value = result.data.deployUrl
+  deployUrl.value = result.data
 }
 ```
 
 `appId` 保留字符串，避免 JavaScript 精度丢失。站点地址保留末尾 `/`，资源使用 `./style.css`、`./script.js` 等相对引用。
 
-## 4. 发布与失败恢复
+## 4. 发布流程
 
-Service 内部执行：
+`AppServiceImpl.deployApp` 内部执行：
 
 1. 校验当前用户与应用归属，获取与生成流程共用的 appId 互斥。
-2. 检查生成文件，仅复制当前类型对应的 `index.html`、`style.css`、`script.js`。
-3. 在发布根目录的 `.staging` 下准备完整快照。
-4. 将旧版本移动到 `.backups`，再将新快照移动至 deployKey 对应目录。
-5. 更新数据库中的 deployKey、deployedTime；失败则恢复旧目录。
-6. 成功后清理临时文件，返回配置的访问地址。无论成功失败都释放互斥。
+2. 检查生成目录，使用 `FileUtil.copyContent` 将目录内容复制到 `deployKey` 对应的发布目录。
+3. 更新数据库中的 `deployKey` 和 `deployedTime`，返回配置的访问地址。
 
-重复部署复用 deployKey 和 URL；修改生成目录不会影响已发布快照。
-符号链接、目录越界、生成目录与发布目录重叠均拒绝处理。
-数据库更新失败会触发文件补偿，清理旧备份失败只记日志，不会将已经成功的发布报告为失败。
-
-本地版本使用目录重命名切换，两次目录移动之间可能短暂返回 404，不能保证零停机。
-互斥作用于单个后端进程；同一套生成和发布目录应由一个后端实例写入。
-后续生产环境可使用版本目录加原子发布指向，以及跨实例协调机制。
-已发布文件由 Nginx 独立提供，当前没有提供单独的站点下线接口；删除应用记录不会自动删除发布快照。
+重复部署复用标识和网址，覆盖同名文件。数据库更新失败会返回错误，已经复制的文件留在原处。
+发布目录由 Nginx 提供访问。删除应用记录后，已复制的发布文件仍保留在磁盘上。
 
 ## 5. 一键验证真实 HTTP 链路
 

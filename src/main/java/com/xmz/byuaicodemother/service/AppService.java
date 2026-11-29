@@ -10,7 +10,6 @@ import com.xmz.byuaicodemother.model.dto.app.AppUpdateRequest;
 import com.xmz.byuaicodemother.model.entity.App;
 import com.xmz.byuaicodemother.model.entity.User;
 import com.xmz.byuaicodemother.model.vo.AppVO;
-import com.xmz.byuaicodemother.model.vo.AppDeployVO;
 import reactor.core.publisher.Flux;
 
 import java.util.List;
@@ -36,7 +35,7 @@ public interface AppService extends IService<App> {
     /**
      * 部署自己的应用，发布成功后返回稳定的站点访问地址。
      */
-    AppDeployVO deployApp(Long appId, User loginUser);
+    String deployApp(Long appId, User loginUser);
 
     /**
      * 修改自己的应用，仅支持名称。

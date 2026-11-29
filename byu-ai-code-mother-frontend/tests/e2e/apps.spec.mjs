@@ -81,14 +81,15 @@ async function mockApi(page, options = {}) {
       data = { ...user, userRole: state.role }
     } else if (path === '/app/add') data = APP_ID
     else if (path === '/app/get/vo' || path === '/app/admin/get') data = state.app
-    else if (path === '/app/deploy')
-      data = {
-        appId: APP_ID,
+    else if (path === '/app/deploy') {
+      data = 'http://localhost:8080/blog/'
+      state.app = {
+        ...state.app,
         deployKey: 'blog',
-        deployUrl: 'http://localhost:8080/blog/',
+        deployUrl: data,
         deployedTime: '2026-11-16T12:00:00',
       }
-    else if (path === historyPath) {
+    } else if (path === historyPath) {
       if (state.historyFailure) {
         await route.fulfill({ headers, json: { code: 50000, message: state.historyFailure } })
         return

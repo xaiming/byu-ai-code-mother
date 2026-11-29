@@ -387,17 +387,18 @@ async function deploy() {
   const id = app.value.id
   try {
     const { data } = await appControllerDeployApp({ appId: id })
-    const result = unwrap(data)
-    if (!httpUrl(result.deployUrl)) throw new Error('部署接口未返回有效的访问地址，请重试')
+    const url = unwrap(data)
+    if (!httpUrl(url)) throw new Error('部署接口未返回有效的访问地址，请重试')
     if (app.value?.id !== id) return
-    app.value = {
-      ...app.value,
-      deployKey: result.deployKey,
-      deployUrl: result.deployUrl,
-      deployedTime: result.deployedTime,
-    }
+    app.value = { ...app.value, deployUrl: url }
     deployOpen.value = true
     message.success('应用部署成功')
+    const details = await appControllerGetAppVoById({ id })
+      .then(({ data }) => unwrap(data))
+      .catch(() => null)
+    if (details && app.value?.id === id) {
+      app.value = { ...app.value, deployKey: details.deployKey, deployedTime: details.deployedTime }
+    }
   } catch (error) {
     showError(error)
   } finally {

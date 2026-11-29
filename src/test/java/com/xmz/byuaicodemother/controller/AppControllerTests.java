@@ -20,8 +20,6 @@ import com.xmz.byuaicodemother.model.entity.App;
 import com.xmz.byuaicodemother.model.entity.ChatHistory;
 import com.xmz.byuaicodemother.model.entity.User;
 import com.xmz.byuaicodemother.model.enums.CodeGenTypeEnum;
-import com.xmz.byuaicodemother.model.vo.AppDeployVO;
-import com.xmz.byuaicodemother.service.AppDeploymentService;
 import com.xmz.byuaicodemother.service.AppService;
 import com.xmz.byuaicodemother.service.impl.AppServiceImpl;
 import com.xmz.byuaicodemother.service.impl.ChatHistoryServiceImpl;
@@ -82,7 +80,6 @@ class AppControllerTests {
     private ChatHistoryServiceImpl chatHistoryService;
     private MockMvc mockMvc;
     private AiCodeGeneratorFacade aiCodeGeneratorFacade;
-    private AppDeploymentService appDeploymentService;
     private AppDeploymentProperties deploymentProperties;
     @TempDir
     private Path deploymentTemp;
@@ -136,8 +133,6 @@ class AppControllerTests {
         deploymentProperties = new AppDeploymentProperties();
         deploymentProperties.setSourceRoot(deploymentTemp.resolve("generated"));
         deploymentProperties.setPublishRoot(deploymentTemp.resolve("published"));
-        appDeploymentService = spy(new AppDeploymentService());
-        ReflectionTestUtils.setField(appDeploymentService, "deploymentProperties", deploymentProperties);
         aiCodeGeneratorFacade = mock(AiCodeGeneratorFacade.class);
         var sessionTemplate = new SqlSessionTemplate(sqlSessionFactory);
         var appMapper = sessionTemplate.getMapper(AppMapper.class);
@@ -147,7 +142,7 @@ class AppControllerTests {
         ReflectionTestUtils.setField(appService, "mapper", appMapper);
         ReflectionTestUtils.setField(appService, "userService", userService);
         ReflectionTestUtils.setField(appService, "aiCodeGeneratorFacade", aiCodeGeneratorFacade);
-        ReflectionTestUtils.setField(appService, "appDeploymentService", appDeploymentService);
+        ReflectionTestUtils.setField(appService, "deploymentProperties", deploymentProperties);
         ReflectionTestUtils.setField(appService, "chatHistoryService", chatHistoryService);
         AppController controller = new AppController();
         ProxyFactory serviceProxyFactory = new ProxyFactory(appService);
@@ -655,33 +650,32 @@ class AppControllerTests {
     }
 
     @Test
-    void deploymentPublishesSnapshotAndReusesUrlOnRedeployment() throws Exception {
+    void deploymentCopiesGeneratedDirectoryAndReusesUrlOnRedeployment() throws Exception {
         Path source = writeGeneratedApp(10L, "第一版");
-        Files.writeString(source.resolve(".env"), "不应发布");
+        Files.createDirectories(source.resolve("assets"));
+        Files.writeString(source.resolve("assets/extra.css"), ".note { color: red; }");
         JsonNode response = call("/deploy", "{\"appId\":10,\"userId\":2,\"deployKey\":\"forged\"}", 1L);
         assertEquals(0, response.path("code").asInt(), response.toString());
-        JsonNode result = response.path("data");
-        String key = result.path("deployKey").asText();
-        assertTrue(key.matches("[a-f0-9]{32}"));
-        assertEquals("http://127.0.0.1:8081/" + key + "/", result.path("deployUrl").asText());
+        assertTrue(response.path("data").isTextual());
+        String url = response.path("data").asText();
+        String key = appService.getById(10L).getDeployKey();
+        assertTrue(key.matches("[A-Za-z0-9]{6}"));
+        assertEquals("http://127.0.0.1:8081/" + key + "/", url);
         Path published = deploymentProperties.getPublishRoot().resolve(key);
         assertEquals("<h1>第一版</h1>", Files.readString(published.resolve("index.html")));
         assertEquals("body { color: blue; }", Files.readString(published.resolve("style.css")));
         assertEquals("console.log('ok');", Files.readString(published.resolve("script.js")));
-        assertFalse(Files.exists(published.resolve(".env")));
-        assertEquals(key, appService.getById(10L).getDeployKey());
+        assertEquals(".note { color: red; }", Files.readString(published.resolve("assets/extra.css")));
         assertNotNull(appService.getById(10L).getDeployedTime());
-        assertEquals(result.path("deployUrl").asText(), call("/get/vo?id=10", "", 1L)
+        assertEquals(url, call("/get/vo?id=10", "", 1L)
                 .path("data").path("deployUrl").asText());
 
         writeGeneratedApp(10L, "第二版");
         assertEquals("<h1>第一版</h1>", Files.readString(published.resolve("index.html")));
-        JsonNode next = call("/deploy", "{\"appId\":10}", 1L).path("data");
-        assertEquals(key, next.path("deployKey").asText());
-        assertEquals(result.path("deployUrl").asText(), next.path("deployUrl").asText());
+        assertEquals(url, call("/deploy", "{\"appId\":10}", 1L).path("data").asText());
+        assertEquals(key, appService.getById(10L).getDeployKey());
         assertEquals("<h1>第二版</h1>", Files.readString(published.resolve("index.html")));
         assertEquals("<h1>第二版</h1>", Files.readString(source.resolve("index.html")));
-        assertDeploymentWorkDirectoriesEmpty();
     }
 
     @ParameterizedTest
@@ -692,12 +686,9 @@ class AppControllerTests {
     }
 
     @Test
-    void deploymentRejectsMissingIncompleteDeletedAndUnsupportedApps() throws Exception {
+    void deploymentRejectsMissingDeletedAndUnsupportedApps() throws Exception {
         assertCode(ErrorCode.PARAMS_ERROR, call("/deploy", "{}", 1L));
-        assertCode(ErrorCode.OPERATION_ERROR, call("/deploy", "{\"appId\":10}", 1L));
-        Path source = writeGeneratedApp(10L, "不完整");
-        Files.delete(source.resolve("script.js"));
-        assertCode(ErrorCode.OPERATION_ERROR, call("/deploy", "{\"appId\":10}", 1L));
+        assertCode(ErrorCode.SYSTEM_ERROR, call("/deploy", "{\"appId\":10}", 1L));
         appService.updateById(App.builder().id(10L).codeGenType("unsupported").build());
         assertCode(ErrorCode.PARAMS_ERROR, call("/deploy", "{\"appId\":10}", 1L));
         appService.removeById(10L);
@@ -706,61 +697,55 @@ class AppControllerTests {
     }
 
     @Test
+    void deploymentCopiesExistingFilesWhenCssAndJsAreMissing() throws Exception {
+        Path source = writeGeneratedApp(10L, "只有 HTML");
+        Files.delete(source.resolve("style.css"));
+        Files.delete(source.resolve("script.js"));
+        assertEquals(0, call("/deploy", "{\"appId\":10}", 1L).path("code").asInt());
+        Path published = deploymentProperties.getPublishRoot().resolve(appService.getById(10L).getDeployKey());
+        assertEquals("<h1>只有 HTML</h1>", Files.readString(published.resolve("index.html")));
+        assertFalse(Files.exists(published.resolve("style.css")));
+        assertFalse(Files.exists(published.resolve("script.js")));
+    }
+
+    @Test
     void htmlDeploymentOnlyRequiresIndexAndSupportsExistingDeployKey() throws Exception {
         writeGeneratedApp(20L, "单文件");
         JsonNode response = call("/deploy", "{\"appId\":20}", 2L);
         assertEquals(0, response.path("code").asInt());
-        assertEquals("featured", response.path("data").path("deployKey").asText());
+        assertEquals("http://127.0.0.1:8081/featured/", response.path("data").asText());
         assertEquals("<h1>单文件</h1>", Files.readString(deploymentProperties.getPublishRoot().resolve("featured/index.html")));
         assertFalse(Files.exists(deploymentProperties.getPublishRoot().resolve("featured/style.css")));
     }
 
     @Test
-    void databaseFailureRestoresPreviousSiteAndReleasesDeploymentLock() throws Exception {
+    void databaseFailureReportsAnErrorAndReleasesDeploymentLockAfterCopying() throws Exception {
         writeGeneratedApp(10L, "上一版");
         User owner = User.builder().id(1L).build();
-        AppDeployVO first = appService.deployApp(10L, owner);
+        appService.deployApp(10L, owner);
+        String deployKey = appService.getById(10L).getDeployKey();
         var previousTime = appService.getById(10L).getDeployedTime();
         writeGeneratedApp(10L, "失败的新版本");
         AppServiceImpl failingService = spy(appService);
         doReturn(false).when(failingService).updateById(any(App.class));
         assertEquals(ErrorCode.OPERATION_ERROR.getCode(), assertThrows(BusinessException.class,
                 () -> failingService.deployApp(10L, owner)).getCode());
-        Path published = deploymentProperties.getPublishRoot().resolve(first.getDeployKey());
-        assertEquals("<h1>上一版</h1>", Files.readString(published.resolve("index.html")));
-        assertEquals(previousTime, appService.getById(10L).getDeployedTime());
-        assertDeploymentWorkDirectoriesEmpty();
-        appService.deployApp(10L, owner);
+        Path published = deploymentProperties.getPublishRoot().resolve(deployKey);
         assertEquals("<h1>失败的新版本</h1>", Files.readString(published.resolve("index.html")));
+        assertEquals(previousTime, appService.getById(10L).getDeployedTime());
+        assertNotNull(appService.deployApp(10L, owner));
     }
 
     @Test
-    void initialDeploymentDatabaseFailureRemovesUncommittedSite() throws Exception {
-        writeGeneratedApp(10L, "首次发布失败");
-        AppServiceImpl failingService = spy(appService);
-        doThrow(new IllegalStateException("模拟数据库异常")).when(failingService).updateById(any(App.class));
-        assertThrows(IllegalStateException.class, () -> failingService.deployApp(10L, User.builder().id(1L).build()));
-        assertNull(appService.getById(10L).getDeployKey());
-        try (var files = Files.list(deploymentProperties.getPublishRoot())) {
-            assertTrue(files.noneMatch(path -> !path.getFileName().toString().startsWith(".")));
-        }
-        assertDeploymentWorkDirectoriesEmpty();
-    }
-
-    @Test
-    void activationFailureRestoresOldFilesAndDoesNotUpdateMetadata() throws Exception {
-        writeGeneratedApp(10L, "原站点");
-        User owner = User.builder().id(1L).build();
-        AppDeployVO first = appService.deployApp(10L, owner);
+    void invalidPublishTargetPreservesFilesAndDoesNotUpdateMetadata() throws Exception {
         writeGeneratedApp(10L, "不应发布");
-        doAnswer(invocation -> {
-            invocation.callRealMethod();
-            throw new BusinessException(ErrorCode.OPERATION_ERROR, "模拟切换后失败");
-        }).when(appDeploymentService).activate(any());
+        User owner = User.builder().id(1L).build();
+        appService.updateById(App.builder().id(10L).deployKey("blocked").build());
+        Files.createDirectories(deploymentProperties.getPublishRoot());
+        Path target = Files.writeString(deploymentProperties.getPublishRoot().resolve("blocked"), "保留原文件");
         assertThrows(BusinessException.class, () -> appService.deployApp(10L, owner));
-        assertEquals("<h1>原站点</h1>", Files.readString(deploymentProperties.getPublishRoot()
-                .resolve(first.getDeployKey()).resolve("index.html")));
-        assertDeploymentWorkDirectoriesEmpty();
+        assertEquals("保留原文件", Files.readString(target));
+        assertNull(appService.getById(10L).getDeployedTime());
     }
 
     @Test
@@ -775,12 +760,13 @@ class AppControllerTests {
         } finally {
             generation.dispose();
         }
+        AppServiceImpl deployingService = spy(appService);
         doAnswer(invocation -> {
             assertEquals(ErrorCode.OPERATION_ERROR.getCode(), assertThrows(BusinessException.class,
-                    () -> appService.chatToGenCode(10L, null, owner).blockLast(Duration.ofSeconds(5))).getCode());
+                    () -> deployingService.chatToGenCode(10L, null, owner).blockLast(Duration.ofSeconds(5))).getCode());
             return invocation.callRealMethod();
-        }).when(appDeploymentService).prepare(any(), anyString());
-        assertNotNull(appService.deployApp(10L, owner).getDeployUrl());
+        }).when(deployingService).updateById(any(App.class));
+        assertNotNull(deployingService.deployApp(10L, owner));
     }
 
     @Test
@@ -862,17 +848,6 @@ class AppControllerTests {
             Files.writeString(source.resolve("script.js"), "console.log('ok');");
         }
         return source;
-    }
-
-    private void assertDeploymentWorkDirectoriesEmpty() throws Exception {
-        for (String name : List.of(".staging", ".backups")) {
-            Path directory = deploymentProperties.getPublishRoot().resolve(name);
-            if (Files.exists(directory)) {
-                try (var files = Files.list(directory)) {
-                    assertEquals(0, files.count(), name);
-                }
-            }
-        }
     }
 
     private void assertCode(ErrorCode errorCode, JsonNode response) {

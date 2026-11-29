@@ -17,7 +17,6 @@ import com.xmz.byuaicodemother.model.dto.app.AppUpdateRequest;
 import com.xmz.byuaicodemother.model.entity.App;
 import com.xmz.byuaicodemother.model.entity.User;
 import com.xmz.byuaicodemother.model.vo.AppVO;
-import com.xmz.byuaicodemother.model.vo.AppDeployVO;
 import com.xmz.byuaicodemother.service.AppService;
 import com.xmz.byuaicodemother.service.UserService;
 import jakarta.annotation.Resource;
@@ -61,14 +60,20 @@ public class AppController {
     }
 
     /**
-     * 部署应用，业务校验、发布快照与部署信息更新由 Service 处理。
+     * 应用部署。
+     *
+     * @param appDeployRequest 部署请求
+     * @param request          请求
+     * @return 部署 URL
      */
     @PostMapping("/deploy")
-    public BaseResponse<AppDeployVO> deployApp(@RequestBody AppDeployRequest appDeployRequest,
-                                             HttpServletRequest request) {
+    public BaseResponse<String> deployApp(@RequestBody AppDeployRequest appDeployRequest, HttpServletRequest request) {
         ThrowUtils.throwIf(appDeployRequest == null, ErrorCode.PARAMS_ERROR);
+        Long appId = appDeployRequest.getAppId();
+        ThrowUtils.throwIf(appId == null || appId <= 0, ErrorCode.PARAMS_ERROR, "应用 ID 不能为空");
         User loginUser = userService.getLoginUser(request);
-        return ResultUtils.success(appService.deployApp(appDeployRequest.getAppId(), loginUser), "部署成功");
+        String deployUrl = appService.deployApp(appId, loginUser);
+        return ResultUtils.success(deployUrl);
     }
 
     /**

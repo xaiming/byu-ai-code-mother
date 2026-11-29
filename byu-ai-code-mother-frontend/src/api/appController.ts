@@ -112,7 +112,7 @@ export async function appControllerDeployApp(
   body: API.AppDeployRequest,
   options?: { [key: string]: any }
 ) {
-  return request<API.BaseResponseAppDeployVO>('/app/deploy', {
+  return request<API.BaseResponseString>('/app/deploy', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',

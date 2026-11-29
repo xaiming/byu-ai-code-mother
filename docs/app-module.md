@@ -7,7 +7,7 @@
 | 权限 | 路径 | 参数 | 返回 data |
 | --- | --- | --- | --- |
 | 用户 | `/add` | JSON：`initPrompt` 必填 | 新应用 id |
-| 用户 | `/deploy` | JSON：`appId` 必填 | AppDeployVO（含网站访问地址） |
+| 用户 | `/deploy` | JSON：`appId` 必填 | 网站访问地址字符串 |
 | 用户 | `/update` | JSON：`id`、`appName` 必填 | boolean |
 | 用户 | `/delete` | JSON：`id` 必填 | boolean |
 | 用户 | `/get/vo?id=...` | 查询参数：`id` | AppVO（含创建者公开信息） |

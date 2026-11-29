@@ -2,11 +2,15 @@ package com.xmz.byuaicodemother.service.impl;
 
 import cn.hutool.core.bean.BeanUtil;
 import cn.hutool.core.collection.CollUtil;
+import cn.hutool.core.io.FileUtil;
+import cn.hutool.core.io.IORuntimeException;
+import cn.hutool.core.util.RandomUtil;
 import cn.hutool.core.util.StrUtil;
 import com.mybatisflex.core.logicdelete.LogicDeleteManager;
 import com.mybatisflex.core.paginate.Page;
 import com.mybatisflex.core.query.QueryWrapper;
 import com.mybatisflex.spring.service.impl.ServiceImpl;
+import com.xmz.byuaicodemother.config.AppDeploymentProperties;
 import com.xmz.byuaicodemother.constant.AppConstant;
 import com.xmz.byuaicodemother.constant.UserConstant;
 import com.xmz.byuaicodemother.core.AiCodeGeneratorFacade;
@@ -23,10 +27,8 @@ import com.xmz.byuaicodemother.model.entity.User;
 import com.xmz.byuaicodemother.model.enums.ChatHistoryMessageTypeEnum;
 import com.xmz.byuaicodemother.model.enums.CodeGenTypeEnum;
 import com.xmz.byuaicodemother.model.vo.AppVO;
-import com.xmz.byuaicodemother.model.vo.AppDeployVO;
 import com.xmz.byuaicodemother.model.vo.UserVO;
 import com.xmz.byuaicodemother.service.AppService;
-import com.xmz.byuaicodemother.service.AppDeploymentService;
 import com.xmz.byuaicodemother.service.ChatHistoryService;
 import com.xmz.byuaicodemother.service.UserService;
 import jakarta.annotation.Resource;
@@ -37,13 +39,17 @@ import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import reactor.core.publisher.Flux;
 
+import java.io.IOException;
+import java.net.URI;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
-import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
@@ -70,7 +76,7 @@ public class AppServiceImpl extends ServiceImpl<AppMapper, App> implements AppSe
     private AiCodeGeneratorFacade aiCodeGeneratorFacade;
 
     @Resource
-    private AppDeploymentService appDeploymentService;
+    private AppDeploymentProperties deploymentProperties;
 
     @Resource
     private ChatHistoryService chatHistoryService;
@@ -90,6 +96,7 @@ public class AppServiceImpl extends ServiceImpl<AppMapper, App> implements AppSe
         app.setInitPrompt(initPrompt);
         app.setAppName(StrUtil.sub(initPrompt.trim(), 0, 12));
         app.setUserId(loginUser.getId());
+        // 默认代码生成类型为多文件
         app.setCodeGenType(CodeGenTypeEnum.MULTI_FILE.getValue());
         app.setPriority(AppConstant.DEFAULT_PRIORITY);
         boolean result = this.save(app);
@@ -145,44 +152,68 @@ public class AppServiceImpl extends ServiceImpl<AppMapper, App> implements AppSe
     }
 
     @Override
-    public AppDeployVO deployApp(Long appId, User loginUser) {
+    public String deployApp(Long appId, User loginUser) {
+        ThrowUtils.throwIf(appId == null || appId <= 0, ErrorCode.PARAMS_ERROR, "应用 ID 错误");
         validLoginUser(loginUser);
-        ThrowUtils.throwIf(appId == null || appId <= 0, ErrorCode.PARAMS_ERROR);
         acquireAppOperation(appId);
-        AppDeploymentService.Publication publication = null;
         try {
-            // 在获取互斥后重新读取部署信息，连续部署时复用最新的 deployKey。
             App app = getExistingApp(appId);
-            ThrowUtils.throwIf(!loginUser.getId().equals(app.getUserId()), ErrorCode.NO_AUTH_ERROR, "只能部署自己的应用");
-            String deployKey = StrUtil.isBlank(app.getDeployKey())
-                    ? UUID.randomUUID().toString().replace("-", "") : app.getDeployKey();
-            publication = appDeploymentService.prepare(app, deployKey);
-            appDeploymentService.activate(publication);
-            LocalDateTime deployedTime = LocalDateTime.now();
-            App update = new App();
-            update.setId(appId);
-            update.setDeployKey(deployKey);
-            update.setDeployedTime(deployedTime);
-            ThrowUtils.throwIf(!this.updateById(update), ErrorCode.OPERATION_ERROR, "保存部署信息失败");
-            AppDeployVO result = new AppDeployVO();
-            result.setAppId(appId);
-            result.setDeployKey(deployKey);
-            result.setDeployUrl(publication.getDeployUrl());
-            result.setDeployedTime(deployedTime);
-            appDeploymentService.complete(publication);
-            return result;
-        } catch (RuntimeException error) {
-            if (publication != null) {
-                try {
-                    appDeploymentService.rollback(publication);
-                } catch (RuntimeException rollbackError) {
-                    error.addSuppressed(rollbackError);
-                    log.error("部署失败且恢复发布目录失败，appId={}", appId, error);
-                }
+            ThrowUtils.throwIf(!loginUser.getId().equals(app.getUserId()), ErrorCode.NO_AUTH_ERROR, "无权限部署该应用");
+
+            boolean firstDeployment = StrUtil.isBlank(app.getDeployKey());
+            String deployKey = firstDeployment ? RandomUtil.randomString(6) : app.getDeployKey();
+            ThrowUtils.throwIf(!deployKey.matches("[A-Za-z0-9_-]{1,64}"), ErrorCode.PARAMS_ERROR, "部署标识不合法");
+            ThrowUtils.throwIf(firstDeployment && this.exists(QueryWrapper.create().eq("deployKey", deployKey)),
+                    ErrorCode.OPERATION_ERROR, "部署标识冲突，请重试");
+
+            CodeGenTypeEnum type = CodeGenTypeEnum.getEnumByValue(app.getCodeGenType());
+            ThrowUtils.throwIf(type == null, ErrorCode.PARAMS_ERROR, "应用代码生成类型不合法");
+            Path sourceRoot = deploymentProperties.getSourceRoot().toAbsolutePath().normalize();
+            Path publishRoot = deploymentProperties.getPublishRoot().toAbsolutePath().normalize();
+            String deployUrl = getDeployUrl(deployKey);
+
+            Path source = sourceRoot.resolve(type.getValue() + "_" + appId);
+            ThrowUtils.throwIf(!Files.isDirectory(source, LinkOption.NOFOLLOW_LINKS),
+                    ErrorCode.SYSTEM_ERROR, "应用代码路径不存在，请先生成应用");
+            publishRoot = Files.createDirectories(publishRoot).toRealPath();
+            sourceRoot = sourceRoot.toRealPath();
+            ThrowUtils.throwIf(publishRoot.startsWith(sourceRoot) || sourceRoot.startsWith(publishRoot),
+                    ErrorCode.SYSTEM_ERROR, "生成目录与发布目录不能重叠");
+            source = sourceRoot.resolve(source.getFileName());
+            validateDeployDirectory(source);
+
+            Path target = publishRoot.resolve(deployKey);
+            if (firstDeployment) {
+                Files.createDirectory(target);
+            } else if (Files.exists(target, LinkOption.NOFOLLOW_LINKS)) {
+                validateDeployDirectory(target);
             }
-            throw error;
+            FileUtil.copyContent(source.toFile(), target.toFile(), true);
+
+            App updateApp = new App();
+            updateApp.setId(appId);
+            updateApp.setDeployKey(deployKey);
+            updateApp.setDeployedTime(LocalDateTime.now());
+            ThrowUtils.throwIf(!this.updateById(updateApp), ErrorCode.OPERATION_ERROR, "更新应用部署信息失败");
+            return deployUrl;
+        } catch (IOException | IORuntimeException error) {
+            log.error("应用部署失败，appId={}", appId, error);
+            throw new BusinessException(ErrorCode.SYSTEM_ERROR, "应用部署失败");
         } finally {
             activeAppOperations.remove(appId);
+        }
+    }
+
+    private void validateDeployDirectory(Path directory) throws IOException {
+        ThrowUtils.throwIf(!Files.isDirectory(directory, LinkOption.NOFOLLOW_LINKS),
+                ErrorCode.PARAMS_ERROR, "部署目录不合法");
+        try (var paths = Files.walk(directory)) {
+            var iterator = paths.iterator();
+            while (iterator.hasNext()) {
+                Path path = iterator.next();
+                ThrowUtils.throwIf(Files.isSymbolicLink(path) || !path.toRealPath().equals(path),
+                        ErrorCode.PARAMS_ERROR, "部署目录不能包含链接");
+            }
         }
     }
 
@@ -386,7 +417,19 @@ public class AppServiceImpl extends ServiceImpl<AppMapper, App> implements AppSe
 
     private void fillDeployUrl(App app, AppVO appVO) {
         if (StrUtil.isNotBlank(app.getDeployKey()) && app.getDeployedTime() != null) {
-            appVO.setDeployUrl(appDeploymentService.getDeployUrl(app.getDeployKey()));
+            appVO.setDeployUrl(getDeployUrl(app.getDeployKey()));
+        }
+    }
+
+    private String getDeployUrl(String deployKey) {
+        try {
+            URI base = URI.create(deploymentProperties.getBaseUrl());
+            ThrowUtils.throwIf(!List.of("http", "https").contains(base.getScheme()) || base.getHost() == null
+                            || base.getRawQuery() != null || base.getRawFragment() != null || base.getUserInfo() != null,
+                    ErrorCode.SYSTEM_ERROR, "网站访问地址配置不合法");
+            return String.format("%s/%s/", base.toString().replaceAll("/+$", ""), deployKey);
+        } catch (IllegalArgumentException error) {
+            throw new BusinessException(ErrorCode.SYSTEM_ERROR, "网站访问地址配置不合法");
         }
     }
 
