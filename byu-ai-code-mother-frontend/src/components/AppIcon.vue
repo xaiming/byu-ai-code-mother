@@ -13,6 +13,7 @@ const paths: Record<string, string> = {
   rocket: 'M14 5c3-3 7-3 7-3s0 4-3 7l-6 6-5-5 7-5ZM7 10H3l-1 5h5m5 0v6l5-1v-5M6 18l-3 3m0-3v3h3',
   stop: 'M6 6h12v12H6z',
   copy: 'M9 9h12v12H9zM15 5V3H3v12h2',
+  download: 'M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5',
   check: 'm5 12 4 4L19 6',
   code: 'm8 6-6 6 6 6m8-12 6 6-6 6m-3-15-2 18',
 }

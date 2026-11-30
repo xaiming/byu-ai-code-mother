@@ -3,6 +3,8 @@ import { test, expect } from '@playwright/test'
 const APP_ID = '1980000000000000001'
 const OTHER_ID = '1980000000000000002'
 const historyPath = `/chatHistory/app/${APP_ID}`
+const downloadPath = `/app/download/${APP_ID}`
+const sourceZip = Buffer.from('504b0506000000000000000000000000000000000000', 'hex')
 const adminHistoryPath = '/chatHistory/admin/list/page'
 const user = { id: '1000000000000000001', userName: '创作者', userRole: 'user' }
 const app = {
@@ -43,6 +45,7 @@ async function mockApi(page, options = {}) {
     failure: options.failure || '',
     history: options.history || [],
     historyFailure: options.historyFailure || '',
+    downloadFailure: options.downloadFailure || '',
     hasGeneratedCode: options.history?.some((record) => record.messageType === 'ai') ?? false,
   }
   stateByPage.set(page, state)
@@ -89,6 +92,17 @@ async function mockApi(page, options = {}) {
         deployUrl: data,
         deployedTime: '2026-11-16T12:00:00',
       }
+    } else if (path === downloadPath) {
+      if (state.downloadFailure) {
+        await route.fulfill({ headers, json: { code: 40400, message: state.downloadFailure } })
+      } else {
+        await route.fulfill({
+          headers: { ...headers, 'content-disposition': `attachment; filename="${APP_ID}.zip"` },
+          contentType: 'application/zip',
+          body: sourceZip,
+        })
+      }
+      return
     } else if (path === historyPath) {
       if (state.historyFailure) {
         await route.fulfill({ headers, json: { code: 50000, message: state.historyFailure } })
@@ -297,6 +311,7 @@ test('创建、自动流式生成、完成后预览、部署、刷新不重复�
   await expect(page.locator('.message-content').last()).toContainText('正在创建')
   await expect(page.locator('iframe')).toHaveCount(0)
   await expect(page.getByRole('button', { name: '部署应用', exact: true })).toBeDisabled()
+  await expect(page.getByRole('button', { name: '下载代码' })).toBeDisabled()
   await page.evaluate(() => globalThis.__finishGeneration())
   await expect(page.locator('iframe')).toHaveAttribute(
     'src',
@@ -309,6 +324,10 @@ test('创建、自动流式生成、完成后预览、部署、刷新不重复�
   expect(calls).toHaveLength(1)
   expect(new URL(calls[0]).searchParams.has('message')).toBe(false)
   await expect(page.locator('.chat-message.user')).toContainText(app.initPrompt)
+  const download = page.waitForEvent('download')
+  await page.getByRole('button', { name: '下载代码' }).click()
+  expect((await download).suggestedFilename()).toBe(`${APP_ID}.zip`)
+  expect(state.requests.some(({ path }) => path === downloadPath)).toBe(true)
   expect(state.requests.find((item) => item.path === '/app/add').body).toEqual({
     initPrompt: app.initPrompt,
   })
@@ -582,6 +601,22 @@ test('普通用户只能修改自己的名称，不能进入管理页', async ({
   expect(state.requests.some((item) => item.path === adminHistoryPath)).toBe(false)
 })
 
+test('下载失败时显示后端消息并允许重试', async ({ page }) => {
+  const state = await mockApi(page, {
+    history: completedHistory(),
+    downloadFailure: '应用代码不存在，请先生成代码',
+  })
+  await page.goto(`/app/chat/${APP_ID}`)
+  const button = page.getByRole('button', { name: '下载代码' })
+  const downloads = []
+  page.on('download', (download) => downloads.push(download))
+  await button.click()
+  await expect(page.getByText('应用代码不存在，请先生成代码')).toBeVisible()
+  await expect(button).toBeEnabled()
+  expect(downloads).toHaveLength(0)
+  expect(state.requests.filter(({ path }) => path === downloadPath)).toHaveLength(1)
+})
+
 test('他人的应用仅可查看，无法编辑、对话或部署', async ({ page }) => {
   const state = await mockApi(page, { app: { userId: OTHER_ID } })
   await mockStream(page)
@@ -589,6 +624,7 @@ test('他人的应用仅可查看，无法编辑、对话或部署', async ({ pa
   await expect(page.locator('iframe')).toBeVisible()
   await expect(page.getByRole('textbox', { name: '输入消息' })).toHaveCount(0)
   await expect(page.getByRole('button', { name: '部署应用', exact: true })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: '下载代码' })).toHaveCount(0)
   expect(state.requests.some((item) => item.path === historyPath)).toBe(false)
   expect(await page.evaluate(() => globalThis.__sseCalls)).toHaveLength(0)
   await page.goto(`/app/edit/${APP_ID}`)

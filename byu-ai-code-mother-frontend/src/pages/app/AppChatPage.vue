@@ -10,6 +10,7 @@ import {
   stopAppGeneration,
   watchAppGeneration,
 } from '@/services/appChat'
+import { downloadAppCode } from '@/services/appDownload'
 import { useLoginUserStore } from '@/stores/loginUser'
 import { getPreviewUrl, httpUrl } from '@/config/app'
 import { errorMessage, showError, unwrap } from '@/utils/error'
@@ -39,6 +40,7 @@ const activeGeneration = ref<string>()
 const stopping = ref(false)
 const generationError = ref('')
 const deploying = ref(false)
+const downloading = ref(false)
 const deployOpen = ref(false)
 const detailOpen = ref(false)
 const previewReady = ref(false)
@@ -52,6 +54,14 @@ const activeTab = ref('chat')
 const messageList = ref<HTMLElement>()
 const nearBottom = ref(true)
 const isOwner = computed(() => !!app.value?.userId && app.value.userId === store.user?.id)
+const canDownload = computed(
+  () =>
+    isOwner.value &&
+    hasGeneratedCode.value &&
+    !generating.value &&
+    !deploying.value &&
+    !downloading.value,
+)
 const canEdit = computed(() => isOwner.value || store.isAdmin)
 const author = computed(() => (isOwner.value ? store.user : app.value?.user))
 const previewUrl = computed(() => (app.value ? getPreviewUrl(app.value) : ''))
@@ -62,6 +72,7 @@ const deployUrl = computed(() => httpUrl(app.value?.deployUrl))
 let requestId = 0
 let generationId = 0
 let generationController: AbortController | undefined
+let downloadController: AbortController | undefined
 let previewController: AbortController | undefined
 let previewTimer: ReturnType<typeof setTimeout> | undefined
 let scrollFrame = 0
@@ -186,6 +197,9 @@ function onPreviewError() {
 async function loadApp() {
   const current = ++requestId
   disconnectGeneration()
+  downloadController?.abort()
+  downloadController = undefined
+  downloading.value = false
   previewController?.abort()
   previewController = undefined
   clearTimeout(previewTimer)
@@ -254,7 +268,15 @@ function disconnectGeneration() {
 }
 async function sendMessage(content = input.value, initial = false) {
   const text = content.trim()
-  if (!text || !app.value?.id || !isOwner.value || generating.value || deploying.value) return
+  if (
+    !text ||
+    !app.value?.id ||
+    !isOwner.value ||
+    generating.value ||
+    deploying.value ||
+    downloading.value
+  )
+    return
   const id = app.value.id
   input.value = ''
   activeTab.value = 'chat'
@@ -377,6 +399,7 @@ function onInputKeydown(event: KeyboardEvent) {
 async function deploy() {
   if (
     deploying.value ||
+    downloading.value ||
     generating.value ||
     !isOwner.value ||
     !hasGeneratedCode.value ||
@@ -407,6 +430,24 @@ async function deploy() {
     deploying.value = false
   }
 }
+async function downloadCode() {
+  const id = app.value?.id
+  if (!id || !canDownload.value) return
+
+  const controller = new AbortController()
+  downloadController = controller
+  downloading.value = true
+  try {
+    await downloadAppCode(id, controller.signal)
+  } catch (error) {
+    if (!controller.signal.aborted) showError(error)
+  } finally {
+    if (downloadController === controller) {
+      downloadController = undefined
+      downloading.value = false
+    }
+  }
+}
 async function copyText(value: string) {
   try {
     await navigator.clipboard.writeText(value)
@@ -419,6 +460,7 @@ watch(() => route.params.id, loadApp, { immediate: true })
 onBeforeUnmount(() => {
   requestId++
   disconnectGeneration()
+  downloadController?.abort()
   previewController?.abort()
   clearTimeout(previewTimer)
   cancelAnimationFrame(scrollFrame)
@@ -465,10 +507,18 @@ onBeforeUnmount(() => {
             >访问网站 <AppIcon name="external" :size="14" /></a
           ><a-button
             v-if="isOwner"
+            :loading="downloading"
+            :disabled="!canDownload"
+            @click="downloadCode"
+          >
+            <AppIcon v-if="!downloading" name="download" :size="16" />下载代码
+          </a-button
+          ><a-button
+            v-if="isOwner"
             type="primary"
             class="deploy-button"
             :loading="deploying"
-            :disabled="generating || !hasGeneratedCode"
+            :disabled="generating || downloading || !hasGeneratedCode"
             @click="deploy"
             ><AppIcon v-if="!deploying" name="rocket" :size="17" />{{
               app.deployKey ? '重新部署' : '部署应用'
@@ -582,7 +632,10 @@ onBeforeUnmount(() => {
               :message="generationError"
               show-icon
               ><template #action
-                ><a-button size="small" :disabled="generating || deploying" @click="retryGeneration"
+                ><a-button
+                  size="small"
+                  :disabled="generating || deploying || downloading"
+                  @click="retryGeneration"
                   >重试</a-button
                 ></template
               ></a-alert
@@ -590,7 +643,7 @@ onBeforeUnmount(() => {
             <form v-if="isOwner" class="chat-composer" @submit.prevent="sendMessage()">
               <a-textarea
                 v-model:value="input"
-                :disabled="generating || deploying"
+                :disabled="generating || deploying || downloading"
                 :rows="3"
                 :maxlength="10000"
                 placeholder="描述更多细节，一步步完善你的应用…"
@@ -613,7 +666,7 @@ onBeforeUnmount(() => {
                   type="primary"
                   shape="circle"
                   class="send-button"
-                  :disabled="!input.trim() || deploying"
+                  :disabled="!input.trim() || deploying || downloading"
                   html-type="submit"
                   aria-label="发送消息"
                   ><AppIcon name="arrow" :size="20"
@@ -1310,7 +1363,9 @@ onBeforeUnmount(() => {
   }
   .workspace-actions {
     margin-left: auto;
+    max-width: 100%;
     flex-wrap: wrap;
+    justify-content: flex-end;
   }
   .workspace-actions :deep(.ant-btn) {
     font-size: 11px;
@@ -1376,7 +1431,6 @@ onBeforeUnmount(() => {
   }
   .workspace-actions {
     width: 100%;
-    justify-content: flex-end;
   }
 }
 @media (prefers-reduced-motion: reduce) {

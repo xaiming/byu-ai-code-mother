@@ -24,6 +24,7 @@ public class ReasoningStreamingChatModelConfig {
         // 为了测试方便临时修改
         final String modelName = "deepseek-flash";
         final int maxTokens = 393216;
+//        final int maxTokens = 32768;
         // 生产环境使用：
         // final String modelName = "deepseek-reasoner";
         // final int maxTokens = 32768;

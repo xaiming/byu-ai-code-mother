@@ -31,6 +31,10 @@ declare namespace API {
     message?: string
   }
 
+  type AppControllerDownloadAppCodeParams = {
+    appId: string
+  }
+
   type AppControllerGetAppByIdParams = {
     id: string
   }
@@ -84,12 +88,6 @@ declare namespace API {
   type BaseResponseApp = {
     code?: number
     data?: App
-    message?: string
-  }
-
-  type BaseResponseString = {
-    code?: number
-    data?: string
     message?: string
   }
 
@@ -147,6 +145,12 @@ declare namespace API {
     message?: string
   }
 
+  type BaseResponseString = {
+    code?: number
+    data?: string
+    message?: string
+  }
+
   type BaseResponseUser = {
     code?: number
     data?: User
@@ -159,16 +163,10 @@ declare namespace API {
     message?: string
   }
 
-  type ChatHistoryAdminQueryRequest = {
-    pageNum?: number
-    pageSize?: number
-    appId?: string
-    userId?: string
-    messageType?: string
-  }
-
   type ChatHistoryControllerListAppHistoryParams = {
     appId: string
+    pageSize?: number
+    lastCreateTime?: string
     lastId?: string
   }
 
@@ -177,6 +175,19 @@ declare namespace API {
     hasMore?: boolean
     nextCursor?: string
     hasGeneratedCode?: boolean
+  }
+
+  type ChatHistoryQueryRequest = {
+    pageNum?: number
+    pageSize?: number
+    sortField?: string
+    sortOrder?: string
+    id?: string
+    message?: string
+    messageType?: string
+    appId?: string
+    userId?: string
+    lastCreateTime?: string
   }
 
   type ChatHistoryVO = {

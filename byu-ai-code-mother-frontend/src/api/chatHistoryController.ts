@@ -4,7 +4,7 @@ import request from '@/request'
 
 /** 此处后端没有提供注释 POST /chatHistory/admin/list/page */
 export async function chatHistoryControllerListHistoryByAdmin(
-  body: API.ChatHistoryAdminQueryRequest,
+  body: API.ChatHistoryQueryRequest,
   options?: { [key: string]: any }
 ) {
   return request<API.BaseResponsePageChatHistoryVO>('/chatHistory/admin/list/page', {
@@ -27,6 +27,9 @@ export async function chatHistoryControllerListAppHistory(
   return request<API.BaseResponseChatHistoryPageVO>(`/chatHistory/app/${param0}`, {
     method: 'GET',
     params: {
+      // pageSize has a default value: 10
+      pageSize: '10',
+
       ...queryParams,
     },
     ...(options || {}),

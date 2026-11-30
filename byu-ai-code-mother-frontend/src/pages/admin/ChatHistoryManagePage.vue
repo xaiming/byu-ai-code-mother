@@ -20,7 +20,7 @@ const pageSize = ref(10)
 const pageSizeInput = ref<number | null>(10)
 const total = ref(0)
 const filters = reactive({ appId: '', userId: '', messageType: undefined as string | undefined })
-let appliedFilters: API.ChatHistoryAdminQueryRequest = {}
+let appliedFilters: API.ChatHistoryQueryRequest = {}
 let requestId = 0
 
 const pagination = computed(() => ({
