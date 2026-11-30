@@ -32,6 +32,7 @@ import com.xmz.byuaicodemother.model.vo.AppVO;
 import com.xmz.byuaicodemother.model.vo.UserVO;
 import com.xmz.byuaicodemother.service.AppService;
 import com.xmz.byuaicodemother.service.ChatHistoryService;
+import com.xmz.byuaicodemother.service.ScreenshotService;
 import com.xmz.byuaicodemother.service.UserService;
 import jakarta.annotation.Resource;
 import lombok.extern.slf4j.Slf4j;
@@ -86,6 +87,9 @@ public class AppServiceImpl extends ServiceImpl<AppMapper, App> implements AppSe
 
     @Resource
     private ChatHistoryService chatHistoryService;
+    // 截图服务
+    @Resource
+    private ScreenshotService screenshotService;
 
     /**
      * 当前进程内，生成、部署和删除共用应用级互斥。
@@ -207,6 +211,8 @@ public class AppServiceImpl extends ServiceImpl<AppMapper, App> implements AppSe
             updateApp.setDeployKey(deployKey);
             updateApp.setDeployedTime(LocalDateTime.now());
             ThrowUtils.throwIf(!this.updateById(updateApp), ErrorCode.OPERATION_ERROR, "更新应用部署信息失败");
+            // 异步生成应用截图并更新封面
+            generateAppScreenshotAsync(appId, deployUrl);
             return deployUrl;
         } catch (IOException | IORuntimeException error) {
             log.error("应用部署失败，appId={}", appId, error);
@@ -215,6 +221,31 @@ public class AppServiceImpl extends ServiceImpl<AppMapper, App> implements AppSe
             activeAppOperations.remove(appId);
         }
     }
+
+
+    /**
+     * 异步生成应用截图并更新封面
+     *
+     * @param appId  应用ID
+     * @param appUrl 应用访问URL
+     */
+    @Override
+    public void generateAppScreenshotAsync(Long appId, String appUrl) {
+        Thread.startVirtualThread(() -> {
+            try {
+                String screenshotUrl = screenshotService.generateAndUploadScreenshot(appUrl);
+                App updateApp = new App();
+                updateApp.setId(appId);
+                updateApp.setCover(screenshotUrl);
+                boolean updated = this.updateById(updateApp);
+                ThrowUtils.throwIf(!updated, ErrorCode.OPERATION_ERROR, "更新应用封面字段失败");
+            } catch (RuntimeException error) {
+                log.error("生成应用封面失败，appId={}", appId, error);
+            }
+        });
+    }
+
+
 
     // 逐层核对真实路径，避免目录中的链接把复制范围带到项目目录之外。
     private void validateDeployDirectory(Path directory) throws IOException {

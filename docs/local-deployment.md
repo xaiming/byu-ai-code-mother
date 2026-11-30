@@ -3,6 +3,12 @@
 生成完成后调用部署接口，Service 将生成目录复制到发布目录，Nginx 从发布目录提供网站访问。
 支持 HTML 单文件、HTML/CSS/JavaScript 多文件和 Vue 工程模式。Vue 工程使用 Docker 的 `node:22-bookworm-slim` 镜像安装 npm 依赖并构建，生成和部署时需保持 Docker Desktop 运行。构建在独立临时目录中执行，生成 `dist/index.html` 后才替换预览产物。
 
+## 应用封面截图的浏览器
+
+发布成功后，后端异步启动自己的无头 Chrome 截图。默认由 Selenium Manager 解析浏览器与驱动。服务器如果限制运行时下载，可以随部署安装同一发行版本的 Chrome 和 ChromeDriver，在后端环境或项目根目录的 `.env` 中设置 `APP_SCREENSHOT_CHROME_BINARY` 和 `APP_SCREENSHOT_CHROMEDRIVER`，两项均填写可执行文件的绝对路径。后端容器内运行时使用容器内路径，Chrome 以支持浏览器沙盒的非 root 用户运行。
+
+修改配置后重启后端并重新发布应用。封面生成失败时，发布结果和已有封面仍可访问。
+
 ## 1. 启动后端
 
 在项目根目录将 `.env.example` 复制为 `.env`，填写 `BYU_MYSQL_PASSWORD` 和 `BYU_REDIS_PASSWORD`，再启动数据库容器。
