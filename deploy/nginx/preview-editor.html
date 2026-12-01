@@ -1,0 +1,124 @@
+<script>
+  ;(() => {
+    if (window.parent === window) return
+
+    const hoverAttribute = 'data-byu-editor-hover'
+    const selectionAttribute = 'data-byu-editor-selected'
+    const style = document.createElement('style')
+    style.textContent = `
+      [${hoverAttribute}] { outline: 2px solid #8ab99a !important; outline-offset: -2px !important; }
+      [${selectionAttribute}] { outline: 3px solid #31523e !important; outline-offset: -3px !important; }
+    `
+    let port
+    let editing = false
+    let revision = 0
+    let hovered
+    let selected
+
+    function setHovered(element) {
+      if (element === hovered) return
+      hovered?.removeAttribute(hoverAttribute)
+      hovered = element
+      hovered?.setAttribute(hoverAttribute, '')
+    }
+
+    function setSelected(element) {
+      selected?.removeAttribute(selectionAttribute)
+      selected = element
+      selected?.setAttribute(selectionAttribute, '')
+    }
+
+    function getSelector(element) {
+      const parts = []
+      for (let current = element; current; current = current.parentElement) {
+        if (current.id) {
+          const id = `#${CSS.escape(current.id)}`
+          if (document.querySelectorAll(id).length === 1) {
+            parts.unshift(id)
+            break
+          }
+        }
+        const tag = CSS.escape(current.localName)
+        const siblings = Array.from(current.parentElement?.children ?? []).filter(
+          (sibling) => sibling.localName === current.localName,
+        )
+        parts.unshift(
+          siblings.length > 1 ? `${tag}:nth-of-type(${siblings.indexOf(current) + 1})` : tag,
+        )
+      }
+      const selector = parts.join(' > ')
+      return selector.length <= 400 ? selector : CSS.escape(element.localName).slice(0, 400)
+    }
+
+    function onPointerOver(event) {
+      if (event.pointerType !== 'touch' && event.target instanceof Element) setHovered(event.target)
+    }
+
+    function onPointerOut(event) {
+      if (!event.relatedTarget) setHovered()
+    }
+
+    function onClick(event) {
+      if (!event.isTrusted) return
+      event.preventDefault()
+      event.stopImmediatePropagation()
+      const element = event.target
+      if (event.type !== 'click' || !(element instanceof Element)) return
+
+      setSelected(element)
+      port.postMessage({
+        type: 'selection',
+        revision,
+        element: {
+          tag: element.localName.slice(0, 64),
+          selector: getSelector(element),
+          text: (
+            element.getAttribute('aria-label') ||
+            element.getAttribute('alt') ||
+            (element instanceof HTMLElement ? element.innerText : element.textContent) ||
+            ''
+          )
+            .slice(0, 640)
+            .replace(/\s+/g, ' ')
+            .trim()
+            .slice(0, 160),
+        },
+      })
+    }
+
+    function setEditing(enabled) {
+      if (editing === enabled) return
+      editing = enabled
+      if (enabled) document.head.append(style)
+      else style.remove()
+      const method = enabled ? 'addEventListener' : 'removeEventListener'
+      window[method]('pointerover', onPointerOver, true)
+      window[method]('pointerout', onPointerOut, true)
+      window[method]('click', onClick, true)
+      window[method]('auxclick', onClick, true)
+    }
+
+    window.addEventListener('message', (event) => {
+      const nextPort = event.ports[0]
+      if (
+        event.source !== window.parent ||
+        event.data?.type !== 'byu:preview-editor:connect' ||
+        !nextPort
+      )
+        return
+      port?.close()
+      setEditing(false)
+      setHovered()
+      setSelected()
+      port = nextPort
+      port.onmessage = ({ data }) => {
+        if (!['enable', 'disable', 'clear'].includes(data?.type)) return
+        revision = data.revision
+        setHovered()
+        setSelected()
+        if (data.type !== 'clear') setEditing(data.type === 'enable')
+      }
+      port.postMessage({ type: 'ready' })
+    })
+  })()
+</script>

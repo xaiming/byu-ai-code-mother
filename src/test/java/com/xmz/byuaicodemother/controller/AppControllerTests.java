@@ -7,6 +7,7 @@ import com.mybatisflex.core.mybatis.FlexConfiguration;
 import com.mybatisflex.core.mybatis.FlexSqlSessionFactoryBuilder;
 import com.xmz.byuaicodemother.ai.AiCodeGeneratorService;
 import com.xmz.byuaicodemother.ai.AiCodeGeneratorServiceFactory;
+import com.xmz.byuaicodemother.ai.AiCodeGenTypeRoutingService;
 import com.xmz.byuaicodemother.ai.model.message.AiResponseMessage;
 import com.xmz.byuaicodemother.ai.tools.FileWriteTool;
 import com.xmz.byuaicodemother.aop.AuthInterceptor;
@@ -108,6 +109,7 @@ class AppControllerTests {
     private ChatHistoryServiceImpl chatHistoryService;
     private MockMvc mockMvc;
     private AiCodeGeneratorFacade aiCodeGeneratorFacade;
+    private AiCodeGenTypeRoutingService aiCodeGenTypeRoutingService;
     private VueProjectBuilder vueProjectBuilder;
     private AppDeploymentProperties deploymentProperties;
     @TempDir
@@ -163,6 +165,7 @@ class AppControllerTests {
         deploymentProperties.setSourceRoot(deploymentTemp.resolve("generated"));
         deploymentProperties.setPublishRoot(deploymentTemp.resolve("published"));
         aiCodeGeneratorFacade = mock(AiCodeGeneratorFacade.class);
+        aiCodeGenTypeRoutingService = mock(AiCodeGenTypeRoutingService.class);
         var sessionTemplate = new SqlSessionTemplate(sqlSessionFactory);
         var appMapper = sessionTemplate.getMapper(AppMapper.class);
         chatHistoryService = spy(new ChatHistoryServiceImpl());
@@ -171,6 +174,7 @@ class AppControllerTests {
         ReflectionTestUtils.setField(appService, "mapper", appMapper);
         ReflectionTestUtils.setField(appService, "userService", userService);
         ReflectionTestUtils.setField(appService, "aiCodeGeneratorFacade", aiCodeGeneratorFacade);
+        ReflectionTestUtils.setField(appService, "aiCodeGenTypeRoutingService", aiCodeGenTypeRoutingService);
         vueProjectBuilder = mock(VueProjectBuilder.class);
         JsonMessageStreamHandler jsonMessageStreamHandler = new JsonMessageStreamHandler();
         ReflectionTestUtils.setField(jsonMessageStreamHandler, "vueProjectBuilder", vueProjectBuilder);
@@ -212,7 +216,9 @@ class AppControllerTests {
     }
 
     @Test
-    void createsAppWithLoggedInOwnerAndServerDefaults() throws Exception {
+    void createsAppWithLoggedInOwnerAndRoutedCodeGenType() throws Exception {
+        when(aiCodeGenTypeRoutingService.routeCodeGenType("生成一个读书笔记网站"))
+                .thenReturn(CodeGenTypeEnum.MULTI_FILE);
         JsonNode response = call("/add", """
                 {"initPrompt":"生成一个读书笔记网站","userId":2,"priority":99,"cover":"forged"}
                 """, 1L);
@@ -220,7 +226,7 @@ class AppControllerTests {
         App app = appService.getById(response.path("data").asLong());
         assertEquals(1L, app.getUserId());
         assertEquals(0, app.getPriority());
-        assertEquals(CodeGenTypeEnum.VUE_PROJECT.getValue(), app.getCodeGenType());
+        assertEquals(CodeGenTypeEnum.MULTI_FILE.getValue(), app.getCodeGenType());
         assertEquals("生成一个读书笔记网站", app.getInitPrompt());
         assertNotNull(app.getAppName());
         assertNull(app.getCover());
@@ -828,6 +834,58 @@ class AppControllerTests {
         doReturn(Flux.just("recovered")).when(aiCodeGeneratorFacade)
                 .generateAndSaveCodeStream(anyString(), any(), eq(10L));
         assertEquals("recovered", stream.blockLast(Duration.ofSeconds(5)));
+    }
+
+    @Test
+    void rebuildUsesSavedVueSourceAndAllowsAnotherAttemptAfterFailure() throws Exception {
+        long appId = IdUtil.getSnowflakeNextId();
+        assertTrue(appService.save(App.builder().id(appId).userId(1L).appName("Vue 应用")
+                .codeGenType(CodeGenTypeEnum.VUE_PROJECT.getValue()).build()));
+        String endpoint = "/rebuild?appId=" + appId;
+        assertCode(ErrorCode.NOT_LOGIN_ERROR, call(endpoint, "", null));
+        assertCode(ErrorCode.NO_AUTH_ERROR, call(endpoint, "", 2L));
+        assertCode(ErrorCode.PARAMS_ERROR, call("/rebuild?appId=10", "", 1L));
+        assertCode(ErrorCode.NOT_FOUND_ERROR, call(endpoint, "", 1L));
+        verifyNoInteractions(vueProjectBuilder);
+
+        Path outputRoot = Files.createDirectories(Path.of(AppConstant.CODE_OUTPUT_ROOT_DIR));
+        Path project = Files.createDirectory(outputRoot.resolve("vue_project_" + appId));
+        Path packageJson = project.resolve("package.json");
+        Path preview = project.resolve("dist/index.html");
+        try {
+            Files.writeString(packageJson, "{\"name\":\"rebuild-fixture\"}");
+            assertTrue(chatHistoryService.addChatMessage(appId, "原始提示词", "user", 1L));
+            JsonNode beforeBuild = callHistory(appId, null, 1L).path("data");
+            assertTrue(beforeBuild.path("hasVueSource").asBoolean());
+            assertFalse(beforeBuild.path("hasGeneratedCode").asBoolean());
+
+            when(vueProjectBuilder.buildProject(project.toString())).thenReturn(false).thenAnswer(invocation -> {
+                User owner = User.builder().id(1L).build();
+                assertEquals(ErrorCode.OPERATION_ERROR.getCode(), assertThrows(BusinessException.class,
+                        () -> appService.deployApp(appId, owner)).getCode());
+                assertEquals(ErrorCode.OPERATION_ERROR.getCode(), assertThrows(BusinessException.class,
+                        () -> appService.chatToGenCode(appId, "补充需求", owner).blockLast()).getCode());
+                Files.createDirectory(preview.getParent());
+                Files.writeString(preview, "<h1>重新构建成功</h1>");
+                return true;
+            });
+            assertCode(ErrorCode.SYSTEM_ERROR, call(endpoint, "", 1L));
+            assertFalse(Files.exists(preview));
+            JsonNode result = call(endpoint, "", 1L);
+            assertCode(ErrorCode.SUCCESS, result);
+            assertTrue(result.path("data").asBoolean());
+            JsonNode afterBuild = callHistory(appId, null, 1L).path("data");
+            assertTrue(afterBuild.path("hasGeneratedCode").asBoolean());
+            assertEquals(beforeBuild.path("records"), afterBuild.path("records"));
+            assertNull(appService.getById(appId).getDeployKey());
+            verify(vueProjectBuilder, times(2)).buildProject(project.toString());
+            verifyNoInteractions(aiCodeGeneratorFacade);
+        } finally {
+            Files.deleteIfExists(preview);
+            Files.deleteIfExists(preview.getParent());
+            Files.deleteIfExists(packageJson);
+            Files.delete(project);
+        }
     }
 
     @Test

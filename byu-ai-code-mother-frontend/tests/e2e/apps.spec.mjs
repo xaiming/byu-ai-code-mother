@@ -1,9 +1,12 @@
 import { test, expect } from '@playwright/test'
+import { readFile } from 'node:fs/promises'
 
 const APP_ID = '1980000000000000001'
 const OTHER_ID = '1980000000000000002'
 const historyPath = `/chatHistory/app/${APP_ID}`
 const downloadPath = `/app/download/${APP_ID}`
+const rebuildPath = '/app/rebuild'
+const vueBuildError = 'Vue 项目构建失败，请查看后端日志'
 const sourceZip = Buffer.from('504b0506000000000000000000000000000000000000', 'hex')
 const adminHistoryPath = '/chatHistory/admin/list/page'
 const user = { id: '1000000000000000001', userName: '创作者', userRole: 'user' }
@@ -47,15 +50,21 @@ async function mockApi(page, options = {}) {
     historyFailure: options.historyFailure || '',
     downloadFailure: options.downloadFailure || '',
     hasGeneratedCode: options.history?.some((record) => record.messageType === 'ai') ?? false,
+    hasVueSource: false,
   }
   stateByPage.set(page, state)
+  const previewEditor = options.editablePreview
+    ? '<a id="articles" href="#list">查看文章</a></body></html>' +
+      (await readFile(new URL('../../../deploy/nginx/preview-editor.html', import.meta.url), 'utf8'))
+    : '</body></html>'
   await page.route(/^http:\/\/(localhost|127\.0\.0\.1):8082\//, async (route) => {
     await route.fulfill({
       status: state.preview ? 200 : 404,
       headers: { 'access-control-allow-origin': '*', 'cache-control': 'no-store' },
       contentType: 'text/html; charset=UTF-8',
       body: state.preview
-        ? '<!DOCTYPE html><html lang="zh"><body style="font-family: sans-serif; padding: 36px; background: #f5faf7"><h1>我的个人博客</h1><p>分享技术、生活和思考</p></body></html>'
+        ? '<!DOCTYPE html><html lang="zh"><body style="font-family: sans-serif; padding: 36px; background: #f5faf7"><h1>我的个人博客</h1><p>分享技术、生活和思考</p>' +
+          previewEditor
         : 'Not found',
     })
   })
@@ -92,6 +101,10 @@ async function mockApi(page, options = {}) {
         deployUrl: data,
         deployedTime: '2026-11-16T12:00:00',
       }
+    } else if (path === rebuildPath) {
+      state.preview = true
+      state.hasGeneratedCode = true
+      data = true
     } else if (path === downloadPath) {
       if (state.downloadFailure) {
         await route.fulfill({ headers, json: { code: 40400, message: state.downloadFailure } })
@@ -117,6 +130,7 @@ async function mockApi(page, options = {}) {
         hasMore,
         nextCursor: hasMore ? records.at(-1).id : null,
         hasGeneratedCode: state.hasGeneratedCode,
+        hasVueSource: state.hasVueSource,
       }
     } else if (path === adminHistoryPath) {
       const { appId, userId, messageType, pageNum, pageSize } = body
@@ -175,8 +189,13 @@ async function mockStream(page, mode = 'success', firstChunk = '正在创建你�
   await page.exposeBinding('__markWebsiteSaved', () => {
     stateByPage.get(page).hasGeneratedCode = true
   })
+  await page.exposeBinding('__markVueSourceSaved', () => {
+    const state = stateByPage.get(page)
+    state.hasVueSource = true
+    state.history = completedHistory(`AI 回复失败：${vueBuildError}`)
+  })
   await page.addInitScript(
-    ({ mode, firstChunk }) => {
+    ({ mode, firstChunk, vueBuildError }) => {
       globalThis.__sseMode = mode
       globalThis.__sseCalls = []
       const originalFetch = globalThis.fetch
@@ -216,7 +235,12 @@ async function mockStream(page, mode = 'success', firstChunk = '正在创建你�
                 controller.enqueue(
                   encoder.encode('event: error\ndata: {"code":50000,"message":"文件保存失败"}\n\n'),
                 )
-              else if (scenario === 'unauthenticated')
+              else if (scenario === 'vue-build-error') {
+                await globalThis.__markVueSourceSaved()
+                if (aborted) return
+                const payload = JSON.stringify({ code: 50000, message: vueBuildError })
+                controller.enqueue(encoder.encode(`event: error\ndata: ${payload}\n\n`))
+              } else if (scenario === 'unauthenticated')
                 controller.enqueue(
                   encoder.encode('event: error\ndata: {"code":40100,"message":"登录已失效"}\n\n'),
                 )
@@ -243,7 +267,7 @@ async function mockStream(page, mode = 'success', firstChunk = '正在创建你�
         })
       }
     },
-    { mode, firstChunk },
+    { mode, firstChunk, vueBuildError },
   )
 }
 
@@ -354,6 +378,28 @@ test('Vue 工程预览读取 dist，已有产物时可部署', async ({ page }) 
   await expect(page.getByRole('button', { name: '部署应用', exact: true })).toBeEnabled()
 })
 
+test('Vue 构建失败后从已保存的源码重建，刷新页面也不重新生成', async ({ page }) => {
+  const state = await mockApi(page, { app: { codeGenType: 'vue_project' }, preview: false })
+  await mockStream(page, 'vue-build-error')
+  await page.goto(`/app/chat/${APP_ID}`)
+  const alert = page.locator('.generation-error')
+  const rebuild = alert.getByRole('button', { name: '重新构建' })
+  await expect(alert).toContainText(vueBuildError)
+  await expect(rebuild).toBeEnabled()
+  await expect(page.locator('iframe')).toHaveCount(0)
+  expect(await page.evaluate(() => globalThis.__sseCalls)).toHaveLength(1)
+
+  await page.reload()
+  await expect(rebuild).toBeEnabled()
+  await rebuild.click()
+  await expect(alert).toHaveCount(0)
+  await expect(page.locator('iframe')).toHaveAttribute('src', /\/dist\/index\.html\?v=/)
+  await expect(page.getByRole('button', { name: '部署应用', exact: true })).toBeEnabled()
+  const rebuildRequests = state.requests.filter(({ path }) => path === rebuildPath)
+  expect(rebuildRequests.map(({ url }) => url.searchParams.get('appId'))).toEqual([APP_ID])
+  expect(await page.evaluate(() => globalThis.__sseCalls)).toHaveLength(0)
+})
+
 for (const [mode, text] of [
   ['error', '文件保存失败'],
   ['eof', '生成连接意外中断'],
@@ -455,6 +501,51 @@ test('后续对话发送新要求并在完成前隐藏预览', async ({ page }) 
   await expect(page.locator('iframe')).toBeVisible()
   const calls = await page.evaluate(() => globalThis.__sseCalls)
   expect(new URL(calls[0]).searchParams.get('message')).toBe('将背景改为蓝色，并保留文章列表')
+})
+
+test('可视化编辑高亮预览元素，允许移除，并随消息提交选中目标', async ({ page }) => {
+  await mockApi(page, { history: completedHistory(), editablePreview: true })
+  await mockStream(page, 'manual')
+  await page.goto(`/app/chat/${APP_ID}`)
+  const frame = page.frameLocator('iframe')
+  const heading = frame.getByRole('heading', { name: '我的个人博客' })
+  const link = frame.getByRole('link', { name: '查看文章' })
+  const editButton = page.getByRole('button', { name: '可视化编辑' })
+  const selection = page.getByRole('alert').filter({ hasText: '已选中元素' })
+  await expect(editButton).toBeEnabled()
+  await heading.hover()
+  await expect(heading).not.toHaveAttribute('data-byu-editor-hover')
+  await editButton.click()
+  await expect(editButton).toHaveAttribute('aria-pressed', 'true')
+  await link.hover()
+  await expect(link).toHaveCSS('outline-color', 'rgb(138, 185, 154)')
+  await link.click()
+  await expect(selection).toContainText('#articles')
+  await expect(selection).toContainText('查看文章')
+  await heading.hover()
+  await expect(link).toHaveCSS('outline-color', 'rgb(49, 82, 62)')
+  expect(await link.evaluate(() => location.hash)).toBe('')
+  await selection.locator('button').click()
+  await expect(selection).toHaveCount(0)
+  await expect(link).not.toHaveAttribute('data-byu-editor-selected')
+
+  await heading.click()
+  await expect(selection).toContainText('html > body > h1')
+  const input = page.getByRole('textbox', { name: '输入消息' })
+  await input.fill('将标题改成红色')
+  await input.press('Enter')
+  await expect(selection).toHaveCount(0)
+  await expect(page.locator('iframe')).toHaveCount(0)
+  const calls = await page.evaluate(() => globalThis.__sseCalls)
+  const prompt = new URL(calls[0]).searchParams.get('message')
+  expect(prompt).toBe(
+    '将标题改成红色\n\n【可视化编辑目标】\nHTML 标签：h1\nCSS 选择器：html > body > h1\n元素文本：我的个人博客',
+  )
+  await page.evaluate(() => globalThis.__finishGeneration())
+  await expect(editButton).toBeEnabled()
+  await expect(editButton).toHaveAttribute('aria-pressed', 'false')
+  await link.click()
+  expect(await link.evaluate(() => location.hash)).toBe('#list')
 })
 
 test('普通对话完成后保留聊天页和已有网站预览', async ({ page }) => {
@@ -762,7 +853,7 @@ test('列表请求失败可重试，恢复后正常显示', async ({ page }) => 
 
 test('手机尺寸首页无横向溢出，对话页可切换网页预览', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 })
-  await mockApi(page, { history: completedHistory() })
+  await mockApi(page, { history: completedHistory(), editablePreview: true })
   await page.goto('/')
   await expect(page.locator('.app-card').first()).toBeVisible()
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
@@ -770,6 +861,13 @@ test('手机尺寸首页无横向溢出，对话页可切换网页预览', async
   )
   await page.screenshot({ path: 'test-results/home-mobile.png', fullPage: true })
   await page.goto(`/app/chat/${APP_ID}`)
+  const titleRow = page.locator('.app-title-row')
+  await expect(titleRow.getByRole('heading', { name: app.appName, exact: true })).toBeVisible()
+  await expect(titleRow.getByText('多文件网站', { exact: true })).toBeVisible()
+  await page.getByRole('button', { name: '详情', exact: true }).click()
+  const details = page.getByRole('dialog', { name: '应用详情' })
+  await expect(details.getByRole('row').filter({ hasText: '生成类型' })).toContainText('多文件网站')
+  await details.getByRole('button', { name: 'Close', exact: true }).click()
   await expect(page.getByRole('button', { name: '对话', exact: true })).toBeVisible()
   await page.getByRole('button', { name: '网页预览', exact: true }).click()
   await expect(page.locator('iframe')).toBeVisible()
@@ -777,6 +875,11 @@ test('手机尺寸首页无横向溢出，对话页可切换网页预览', async
     true,
   )
   await page.screenshot({ path: 'test-results/chat-mobile.png', fullPage: true })
+  await page.getByRole('button', { name: '对话', exact: true }).click()
+  await page.getByRole('button', { name: '可视化编辑' }).click()
+  await page.frameLocator('iframe').getByRole('link', { name: '查看文章' }).click()
+  await expect(page.getByRole('alert').filter({ hasText: '已选中元素' })).toContainText('#articles')
+  await expect(page.getByRole('textbox', { name: '输入消息' })).toBeVisible()
 })
 
 test('桌面首页与工作台布局可正常渲染', async ({ page }) => {

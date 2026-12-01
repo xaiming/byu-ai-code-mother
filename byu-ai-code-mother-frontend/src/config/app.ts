@@ -17,6 +17,10 @@ export const CODE_GEN_OPTIONS = [
   { label: '单文件 HTML', value: 'html' },
 ]
 
+export function getCodeGenTypeLabel(value?: string) {
+  return CODE_GEN_OPTIONS.find((option) => option.value === value)?.label ?? value
+}
+
 export function getPreviewUrl(app: API.AppVO) {
   if (!app.id || !app.codeGenType) return ''
   const baseUrl = `${PREVIEW_BASE_URL}/${encodeURIComponent(app.codeGenType)}_${encodeURIComponent(app.id)}/`

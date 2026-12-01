@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { formatTime } from '@/utils/time'
-import { httpUrl } from '@/config/app'
+import { getCodeGenTypeLabel, httpUrl } from '@/config/app'
 defineProps<{ app: API.AppVO & Pick<API.App, 'isDelete'> }>()
 </script>
 
@@ -11,7 +11,9 @@ defineProps<{ app: API.AppVO & Pick<API.App, 'isDelete'> }>()
     <a-descriptions-item label="创建者">{{
       app.user?.userName || app.userId || '—'
     }}</a-descriptions-item>
-    <a-descriptions-item label="生成类型">{{ app.codeGenType || '—' }}</a-descriptions-item>
+    <a-descriptions-item label="生成类型">{{
+      getCodeGenTypeLabel(app.codeGenType) || '—'
+    }}</a-descriptions-item>
     <a-descriptions-item label="优先级"
       >{{ app.priority ?? 0
       }}<a-tag v-if="app.priority === 99" color="green" style="margin-left: 8px"

@@ -2,7 +2,11 @@
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
 import { message } from 'ant-design-vue'
-import { appControllerDeployApp, appControllerGetAppVoById } from '@/api/appController'
+import {
+  appControllerDeployApp,
+  appControllerGetAppVoById,
+  appControllerRebuildApp,
+} from '@/api/appController'
 import { chatHistoryControllerListAppHistory } from '@/api/chatHistoryController'
 import {
   generateApp,
@@ -11,8 +15,9 @@ import {
   watchAppGeneration,
 } from '@/services/appChat'
 import { downloadAppCode } from '@/services/appDownload'
+import { useVisualEditor } from '@/services/visualEditor'
 import { useLoginUserStore } from '@/stores/loginUser'
-import { getPreviewUrl, httpUrl } from '@/config/app'
+import { getCodeGenTypeLabel, getPreviewUrl, httpUrl } from '@/config/app'
 import { errorMessage, showError, unwrap } from '@/utils/error'
 import AppIcon from '@/components/AppIcon.vue'
 import AppDetails from '@/components/AppDetails.vue'
@@ -39,12 +44,14 @@ const generating = ref(false)
 const activeGeneration = ref<string>()
 const stopping = ref(false)
 const generationError = ref('')
+const rebuilding = ref(false)
 const deploying = ref(false)
 const downloading = ref(false)
 const deployOpen = ref(false)
 const detailOpen = ref(false)
 const previewReady = ref(false)
 const hasGeneratedCode = ref(false)
+const hasVueSource = ref(false)
 const checkingPreview = ref(false)
 const previewError = ref('')
 const previewLoading = ref(false)
@@ -53,15 +60,14 @@ const mobilePreview = ref(false)
 const activeTab = ref('chat')
 const messageList = ref<HTMLElement>()
 const nearBottom = ref(true)
+const codeGenTypeLabel = computed(() => getCodeGenTypeLabel(app.value?.codeGenType))
 const isOwner = computed(() => !!app.value?.userId && app.value.userId === store.user?.id)
-const canDownload = computed(
-  () =>
-    isOwner.value &&
-    hasGeneratedCode.value &&
-    !generating.value &&
-    !deploying.value &&
-    !downloading.value,
+const isBusy = computed(
+  () => generating.value || rebuilding.value || deploying.value || downloading.value,
 )
+const canDownload = computed(() => isOwner.value && hasGeneratedCode.value && !isBusy.value)
+const canRebuild = computed(() => isOwner.value && hasVueSource.value)
+const retryBuild = computed(() => canRebuild.value && isVueBuildFailure(generationError.value))
 const canEdit = computed(() => isOwner.value || store.isAdmin)
 const author = computed(() => (isOwner.value ? store.user : app.value?.user))
 const previewUrl = computed(() => (app.value ? getPreviewUrl(app.value) : ''))
@@ -69,6 +75,16 @@ const iframeUrl = computed(() =>
   previewReady.value && previewUrl.value ? `${previewUrl.value}?v=${previewVersion.value}` : '',
 )
 const deployUrl = computed(() => httpUrl(app.value?.deployUrl))
+const {
+  editorReady,
+  editing,
+  selectedElement,
+  connectEditor,
+  disconnectEditor,
+  toggleEditing,
+  removeSelection,
+  withSelectedElement,
+} = useVisualEditor()
 let requestId = 0
 let generationId = 0
 let generationController: AbortController | undefined
@@ -76,6 +92,10 @@ let downloadController: AbortController | undefined
 let previewController: AbortController | undefined
 let previewTimer: ReturnType<typeof setTimeout> | undefined
 let scrollFrame = 0
+
+function isVueBuildFailure(text: string) {
+  return text.replace(/^AI 回复失败：/, '').startsWith('Vue 项目构建失败')
+}
 
 async function fetchHistory(appId: string, lastId?: string) {
   const { data } = await chatHistoryControllerListAppHistory({ appId, lastId })
@@ -99,6 +119,7 @@ async function fetchHistory(appId: string, lastId?: string) {
     history,
     nextCursor: page.hasMore ? page.nextCursor : undefined,
     filesReady: !!page.hasGeneratedCode,
+    vueSourceReady: !!page.hasVueSource,
   }
 }
 async function loadMoreHistory() {
@@ -177,6 +198,7 @@ async function checkPreview() {
 }
 function refreshPreview() {
   if (!previewReady.value) return
+  disconnectEditor()
   previewError.value = ''
   previewVersion.value = Date.now()
   previewLoading.value = true
@@ -186,20 +208,30 @@ function refreshPreview() {
     previewError.value = '预览加载较慢，可以刷新或在新窗口打开'
   }, 20000)
 }
-function onPreviewLoad() {
+function onPreviewLoad(event?: Event) {
   previewLoading.value = false
   clearTimeout(previewTimer)
+  if (isOwner.value && event?.currentTarget instanceof HTMLIFrameElement) {
+    connectEditor(event.currentTarget)
+  }
 }
 function onPreviewError() {
+  disconnectEditor()
   onPreviewLoad()
   previewError.value = '预览加载失败，请刷新后重试'
+}
+function toggleVisualEditing() {
+  toggleEditing()
+  if (editing.value) activeTab.value = 'preview'
 }
 async function loadApp() {
   const current = ++requestId
   disconnectGeneration()
+  disconnectEditor()
   downloadController?.abort()
   downloadController = undefined
   downloading.value = false
+  rebuilding.value = false
   previewController?.abort()
   previewController = undefined
   clearTimeout(previewTimer)
@@ -213,6 +245,7 @@ async function loadApp() {
   previewError.value = ''
   previewReady.value = false
   hasGeneratedCode.value = false
+  hasVueSource.value = false
   previewLoading.value = false
   checkingPreview.value = false
   activeTab.value = 'chat'
@@ -233,23 +266,42 @@ async function loadApp() {
     app.value = result
     hasGeneratedCode.value = !!result.deployKey
     if (canEdit.value) {
-      const { history, nextCursor, filesReady } = await fetchHistory(id)
+      const { history, nextCursor, filesReady, vueSourceReady } = await fetchHistory(id)
       if (current !== requestId) return
       messages.value = history
       historyCursor.value = nextCursor
       hasGeneratedCode.value ||= filesReady
+      hasVueSource.value = vueSourceReady
     }
     loading.value = false
     await nextTick()
     if (current !== requestId) return
     scrollToBottom(true)
     const last = messages.value[messages.value.length - 1]
-    if (isOwner.value && result.initPrompt?.trim() && !messages.value.length && !hasGeneratedCode.value) {
+    if (
+      isOwner.value &&
+      result.initPrompt?.trim() &&
+      !messages.value.length &&
+      !hasGeneratedCode.value &&
+      !hasVueSource.value
+    ) {
       void sendMessage(result.initPrompt, true)
     } else if (isOwner.value && last?.role === 'user') {
       void streamGeneration(id, undefined, true)
-    } else if (messages.value.length >= 2 || hasGeneratedCode.value || !canEdit.value) {
-      if (isOwner.value && last?.status === 'error') generationError.value = last.content
+    } else if (
+      messages.value.length >= 2 ||
+      hasGeneratedCode.value ||
+      hasVueSource.value ||
+      !canEdit.value
+    ) {
+      if (
+        isOwner.value &&
+        last &&
+        (last.status === 'error' ||
+          (!hasGeneratedCode.value && isVueBuildFailure(last.content)))
+      ) {
+        generationError.value = last.content
+      }
       void checkPreview()
     }
   } catch (error) {
@@ -266,27 +318,20 @@ function disconnectGeneration() {
   stopping.value = false
   generating.value = false
 }
-async function sendMessage(content = input.value, initial = false) {
-  const text = content.trim()
-  if (
-    !text ||
-    !app.value?.id ||
-    !isOwner.value ||
-    generating.value ||
-    deploying.value ||
-    downloading.value
-  )
-    return
+async function sendMessage(content?: string, initial = false) {
+  const text = (content ?? input.value).trim()
+  if (!text || !app.value?.id || !isOwner.value || isBusy.value) return
   const id = app.value.id
+  const prompt = content === undefined ? withSelectedElement(text) : text
   input.value = ''
   activeTab.value = 'chat'
   messages.value.push({
     id: `${Date.now()}-${generationId + 1}-user`,
     role: 'user',
-    content: text,
+    content: prompt,
     status: 'complete',
   })
-  await streamGeneration(id, initial ? undefined : text)
+  await streamGeneration(id, initial ? undefined : prompt)
 }
 
 async function streamGeneration(id: string, text?: string, reconnect = false) {
@@ -294,6 +339,7 @@ async function streamGeneration(id: string, text?: string, reconnect = false) {
   generationController = new AbortController()
   const signal = generationController.signal
   const hadGeneratedCode = hasGeneratedCode.value
+  disconnectEditor()
   // 生成过程中静态文件可能尚未写完，收到 done 后才重新挂载预览。
   previewController?.abort()
   previewController = undefined
@@ -332,13 +378,16 @@ async function streamGeneration(id: string, text?: string, reconnect = false) {
     if (outcome === 'idle') {
       // 任务可能在首次查询历史和重新连接之间结束。
       messages.value = messages.value.filter((item) => item.id !== reply.id)
-      const { history, filesReady } = await fetchHistory(id)
+      const { history, filesReady, vueSourceReady } = await fetchHistory(id)
       if (current !== generationId) return
       const existingIds = new Set(messages.value.map((item) => item.id))
       messages.value.push(...history.filter((item) => !existingIds.has(item.id)))
       hasGeneratedCode.value = filesReady || !!app.value?.deployKey
+      hasVueSource.value = vueSourceReady
       const last = history[history.length - 1]
-      if (last?.status === 'error') generationError.value = last.content
+      if (last && (last.status === 'error' || (!filesReady && isVueBuildFailure(last.content)))) {
+        generationError.value = last.content
+      }
       generating.value = false
       if (messages.value.length >= 2 || hasGeneratedCode.value) void checkPreview()
       return
@@ -347,6 +396,7 @@ async function streamGeneration(id: string, text?: string, reconnect = false) {
     if (current !== generationId) return
     reply.status = 'complete'
     hasGeneratedCode.value = (saved?.filesReady ?? hadGeneratedCode) || !!app.value?.deployKey
+    if (saved) hasVueSource.value = saved.vueSourceReady
     generating.value = false
     void checkPreview()
     if (hasGeneratedCode.value && !hadGeneratedCode) {
@@ -362,6 +412,14 @@ async function streamGeneration(id: string, text?: string, reconnect = false) {
       reply.status = 'error'
       generationError.value = errorMessage(error)
       showError(error)
+    }
+    if (app.value?.codeGenType === 'vue_project') {
+      const saved = await fetchHistory(id).catch(() => undefined)
+      if (current !== generationId) return
+      if (saved) hasVueSource.value = saved.vueSourceReady
+      hasGeneratedCode.value = (saved?.filesReady ?? hadGeneratedCode) || !!app.value?.deployKey
+      generating.value = false
+      if (hasGeneratedCode.value) void checkPreview()
     }
   } finally {
     if (current === generationId) {
@@ -390,6 +448,26 @@ function retryGeneration() {
   const last = [...messages.value].reverse().find((item) => item.role === 'user')
   if (last) void sendMessage(last.content)
 }
+async function rebuildPreview() {
+  const id = app.value?.id
+  if (!id || !canRebuild.value || isBusy.value) return
+  const current = requestId
+  rebuilding.value = true
+  try {
+    const { data } = await appControllerRebuildApp({ appId: id }, { timeout: 300000 })
+    unwrap(data)
+    if (current !== requestId) return
+    hasGeneratedCode.value = true
+    if (isVueBuildFailure(generationError.value)) generationError.value = ''
+    activeTab.value = 'preview'
+    message.success('Vue 预览构建成功')
+    void checkPreview()
+  } catch (error) {
+    if (current === requestId) showError(error)
+  } finally {
+    if (current === requestId) rebuilding.value = false
+  }
+}
 function onInputKeydown(event: KeyboardEvent) {
   if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
     event.preventDefault()
@@ -398,9 +476,7 @@ function onInputKeydown(event: KeyboardEvent) {
 }
 async function deploy() {
   if (
-    deploying.value ||
-    downloading.value ||
-    generating.value ||
+    isBusy.value ||
     !isOwner.value ||
     !hasGeneratedCode.value ||
     !app.value?.id
@@ -456,6 +532,9 @@ async function copyText(value: string) {
     message.warning('复制失败，请手动选择文本复制')
   }
 }
+watch(selectedElement, (element) => {
+  if (element) activeTab.value = 'chat'
+})
 watch(() => route.params.id, loadApp, { immediate: true })
 onBeforeUnmount(() => {
   requestId++
@@ -487,17 +566,22 @@ onBeforeUnmount(() => {
             ><AppIcon name="back" :size="19" /></RouterLink
           ><img :src="logo" alt="" width="34" height="34" />
           <div>
-            <h1>{{ app.appName || '未命名应用' }}</h1>
+            <div class="app-title-row">
+              <h1>{{ app.appName || '未命名应用' }}</h1>
+              <a-tag v-if="codeGenTypeLabel" class="app-type-tag" :title="codeGenTypeLabel">
+                {{ codeGenTypeLabel }}
+              </a-tag>
+            </div>
             <span>{{
               generating ? 'AI 正在将想法变成现实' : isOwner ? '你的专属创作空间' : '应用预览'
             }}</span>
           </div>
         </div>
         <div class="workspace-actions">
-          <a-button class="details-button" @click="detailOpen = true"
+          <a-button class="details-button" aria-label="详情" @click="detailOpen = true"
             ><AppIcon name="info" :size="16" /><span>详情</span></a-button
           ><RouterLink v-if="canEdit" :to="`/app/edit/${app.id}`"
-            ><a-button :disabled="generating || deploying">编辑信息</a-button></RouterLink
+            ><a-button :disabled="generating || rebuilding || deploying">编辑信息</a-button></RouterLink
           ><a
             v-if="deployUrl"
             :href="deployUrl"
@@ -514,11 +598,19 @@ onBeforeUnmount(() => {
             <AppIcon v-if="!downloading" name="download" :size="16" />下载代码
           </a-button
           ><a-button
+            v-if="canRebuild"
+            :loading="rebuilding"
+            :disabled="isBusy"
+            @click="rebuildPreview"
+          >
+            重新构建
+          </a-button
+          ><a-button
             v-if="isOwner"
             type="primary"
             class="deploy-button"
             :loading="deploying"
-            :disabled="generating || downloading || !hasGeneratedCode"
+            :disabled="isBusy || !hasGeneratedCode"
             @click="deploy"
             ><AppIcon v-if="!deploying" name="rocket" :size="17" />{{
               app.deployKey ? '重新部署' : '部署应用'
@@ -560,7 +652,7 @@ onBeforeUnmount(() => {
               </p>
               <blockquote v-if="app.initPrompt">{{ app.initPrompt }}</blockquote>
               <a-button
-                v-if="isOwner && app.initPrompt && !previewReady && !checkingPreview"
+                v-if="isOwner && app.initPrompt && !hasVueSource && !previewReady && !checkingPreview"
                 @click="sendMessage(app.initPrompt, true)"
                 >使用初始想法生成</a-button
               >
@@ -634,16 +726,29 @@ onBeforeUnmount(() => {
               ><template #action
                 ><a-button
                   size="small"
-                  :disabled="generating || deploying || downloading"
-                  @click="retryGeneration"
-                  >重试</a-button
+                  :disabled="isBusy"
+                  @click="retryBuild ? rebuildPreview() : retryGeneration()"
+                  >{{ retryBuild ? '重新构建' : '重试' }}</a-button
                 ></template
               ></a-alert
             >
             <form v-if="isOwner" class="chat-composer" @submit.prevent="sendMessage()">
+              <a-alert
+                v-if="selectedElement"
+                class="selected-element"
+                type="info"
+                message="已选中元素"
+                closable
+                @close="removeSelection"
+              >
+                <template #description>
+                  <code>{{ selectedElement.selector }}</code>
+                  <div v-if="selectedElement.text">{{ selectedElement.text }}</div>
+                </template>
+              </a-alert>
               <a-textarea
                 v-model:value="input"
-                :disabled="generating || deploying || downloading"
+                :disabled="isBusy"
                 :rows="3"
                 :maxlength="10000"
                 placeholder="描述更多细节，一步步完善你的应用…"
@@ -651,26 +756,39 @@ onBeforeUnmount(() => {
                 @keydown="onInputKeydown"
               />
               <div class="chat-composer-footer">
-                <span>{{
-                  generating ? '正在生成，请稍候…' : 'Enter 发送 · Shift + Enter 换行'
-                }}</span
-                ><a-button
+                <span v-if="generating">正在生成，请稍候…</span>
+                <span v-else-if="rebuilding">正在构建预览，请稍候…</span>
+                <span v-else-if="editing">点击预览中的元素进行选择</span>
+                <span v-else>Enter 发送 · Shift + Enter 换行</span>
+                <a-button
                   v-if="generating"
                   class="stop-button"
                   :disabled="!activeGeneration"
                   :loading="stopping"
                   @click="stopGeneration"
                   ><AppIcon name="stop" :size="14" />停止</a-button
-                ><a-button
-                  v-else
-                  type="primary"
-                  shape="circle"
-                  class="send-button"
-                  :disabled="!input.trim() || deploying || downloading"
-                  html-type="submit"
-                  aria-label="发送消息"
-                  ><AppIcon name="arrow" :size="20"
-                /></a-button>
+                >
+                <div v-else class="composer-actions">
+                  <a-button
+                    class="visual-edit-button"
+                    :class="{ selected: editing }"
+                    :aria-pressed="editing"
+                    :disabled="!editorReady || (isBusy && !editing)"
+                    :title="editorReady ? undefined : '预览支持可视化编辑时可用'"
+                    @click="toggleVisualEditing"
+                  >
+                    可视化编辑
+                  </a-button>
+                  <a-button
+                    type="primary"
+                    shape="circle"
+                    class="send-button"
+                    :disabled="!input.trim() || isBusy"
+                    html-type="submit"
+                    aria-label="发送消息"
+                    ><AppIcon name="arrow" :size="20"
+                  /></a-button>
+                </div>
               </div>
             </form>
             <div v-else class="readonly-note">
@@ -707,7 +825,7 @@ onBeforeUnmount(() => {
               ><span class="toolbar-divider"></span
               ><a-button
                 type="text"
-                :disabled="generating || checkingPreview"
+                :disabled="generating || rebuilding || checkingPreview"
                 :loading="checkingPreview"
                 aria-label="刷新预览"
                 @click="previewReady ? refreshPreview() : checkPreview()"
@@ -845,6 +963,18 @@ onBeforeUnmount(() => {
   margin-right: 4px;
   color: #89988e;
   flex-shrink: 0;
+}
+.app-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.app-type-tag {
+  flex-shrink: 0;
+  max-width: 140px;
+  margin-inline-end: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .app-heading h1 {
   max-width: 370px;
@@ -1056,6 +1186,27 @@ onBeforeUnmount(() => {
 .chat-composer-footer > span {
   color: #a1afa5;
   font-size: 10px;
+}
+.composer-actions {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  gap: 8px;
+}
+.visual-edit-button {
+  font-size: 12px;
+}
+.visual-edit-button.selected {
+  color: #31523e;
+  border-color: #9dbda9;
+  background: #eef6f0;
+}
+.selected-element {
+  margin-bottom: 10px;
+  overflow-wrap: anywhere;
+}
+.selected-element :deep(.ant-alert-description) {
+  font-size: 12px;
 }
 .send-button {
   width: 32px;

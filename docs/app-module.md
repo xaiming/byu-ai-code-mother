@@ -24,7 +24,7 @@
 用户只能修改、删除自己的应用；管理员通过管理员接口修改、删除任意应用。
 登录用户可以查看其他应用的详情，以支持从精选列表进入详情页。
 
-创建时应用名称取提示词前 12 个字符，代码生成类型默认为 `vue_project`，优先级为 `0`。
+创建时应用名称取提示词前 12 个字符，优先级为 `0`。服务端根据提示词选择 `html`、`multi_file` 或 `vue_project`，并保存所选类型。
 创建者以登录身份为准。用户修改仅接收名称；管理员可修改 `appName`、`cover`、`priority`，
 未传入或为 null 的字段保留原值，空封面字符串可用于清除封面，优先级 `0` 可用于取消精选。
 名称不能为空且最多 256 个字符；封面地址最多 512 个字符。
@@ -113,6 +113,8 @@ source.addEventListener('error', event => {
 
 ## 生成网站预览
 
+Vue 应用的创建者可通过 `POST /api/app/rebuild?appId=应用ID` 重新构建预览。接口使用已保存的 Vue 源码，成功时返回 `data: true`。同一应用的重新构建、生成、部署和删除共用互斥。
+
 生成文件由 Nginx 直接服务，默认预览端口为 8082，不经过 Java Controller：
 
 ```text
@@ -134,7 +136,7 @@ Nginx 预览入口允许无凭据跨域 GET / HEAD / OPTIONS，以支持前端�
 
 | 方法与路径 | 参数 | 权限与结果 |
 | --- | --- | --- |
-| GET `/api/chatHistory/app/{appId}` | 可选查询参数 `pageSize`、`lastCreateTime`、`lastId` | 创建者或管理员可用。返回 `records`、`hasMore`、`nextCursor` 和网站文件状态 `hasGeneratedCode`，默认 10 条，最多 50 条 |
+| GET `/api/chatHistory/app/{appId}` | 可选查询参数 `pageSize`、`lastCreateTime`、`lastId` | 创建者或管理员可用。返回 `records`、`hasMore`、`nextCursor`、预览文件状态 `hasGeneratedCode` 和 Vue 源码状态 `hasVueSource`，默认 10 条，最多 50 条 |
 | POST `/api/chatHistory/admin/list/page` | JSON，可选 `pageNum`、`pageSize`、`appId`、`userId`、`messageType` | 仅管理员可用。默认查询所有应用的记录，每页默认 10 条、最多 100 条 |
 
 ### 进入对话页和加载更早消息

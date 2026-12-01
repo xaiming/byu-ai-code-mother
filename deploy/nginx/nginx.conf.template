@@ -56,6 +56,11 @@ http {
             return 404;
         }
 
+        location = /__preview-editor.html {
+            internal;
+            alias conf/preview-editor.html;
+        }
+
         # Vue 工程只公开 dist，源码及构建依赖留在后端目录。
         location ~ "^/(?:(?:html|multi_file)_[1-9][0-9]{0,18}(?:/|$)|vue_project_[1-9][0-9]{0,18}/dist/)" {
             if ($request_method = OPTIONS) {
@@ -64,6 +69,8 @@ http {
             if ($request_method !~ ^(GET|HEAD|OPTIONS)$) {
                 return 405;
             }
+            # 仅向 HTML 预览响应附加编辑桥接脚本，生成文件保持原样。
+            add_after_body /__preview-editor.html;
             try_files $uri $uri/ =404;
         }
 

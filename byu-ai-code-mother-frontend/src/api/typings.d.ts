@@ -175,6 +175,7 @@ declare namespace API {
     hasMore?: boolean
     nextCursor?: string
     hasGeneratedCode?: boolean
+    hasVueSource?: boolean
   }
 
   type ChatHistoryQueryRequest = {

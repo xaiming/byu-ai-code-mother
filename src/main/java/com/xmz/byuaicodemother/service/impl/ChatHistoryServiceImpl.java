@@ -8,6 +8,7 @@ import com.mybatisflex.core.query.QueryWrapper;
 import com.mybatisflex.spring.service.impl.ServiceImpl;
 import com.xmz.byuaicodemother.constant.AppConstant;
 import com.xmz.byuaicodemother.constant.UserConstant;
+import com.xmz.byuaicodemother.core.builder.VueProjectBuilder;
 import com.xmz.byuaicodemother.exception.ErrorCode;
 import com.xmz.byuaicodemother.exception.ThrowUtils;
 import com.xmz.byuaicodemother.mapper.AppMapper;
@@ -154,8 +155,11 @@ public class ChatHistoryServiceImpl extends ServiceImpl<ChatHistoryMapper, ChatH
         List<ChatHistory> rows = this.list(query.limit(pageSize + 1));
         boolean hasMore = rows.size() > pageSize;
         List<ChatHistoryVO> records = rows.stream().limit(pageSize).map(this::toVO).toList();
+        String vueType = CodeGenTypeEnum.VUE_PROJECT.getValue();
+        boolean hasVueSource = vueType.equals(app.getCodeGenType())
+                && VueProjectBuilder.hasProjectSource(Path.of(AppConstant.CODE_OUTPUT_ROOT_DIR, vueType + "_" + appId));
         return new ChatHistoryPageVO(records, hasMore, hasMore ? records.getLast().getId() : null,
-                hasGeneratedCode(app));
+                hasGeneratedCode(app), hasVueSource);
     }
 
     private boolean hasGeneratedCode(App app) {

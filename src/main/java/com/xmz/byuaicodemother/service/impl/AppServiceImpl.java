@@ -10,6 +10,7 @@ import com.mybatisflex.core.logicdelete.LogicDeleteManager;
 import com.mybatisflex.core.paginate.Page;
 import com.mybatisflex.core.query.QueryWrapper;
 import com.mybatisflex.spring.service.impl.ServiceImpl;
+import com.xmz.byuaicodemother.ai.AiCodeGenTypeRoutingService;
 import com.xmz.byuaicodemother.config.AppDeploymentProperties;
 import com.xmz.byuaicodemother.constant.AppConstant;
 import com.xmz.byuaicodemother.constant.UserConstant;
@@ -90,9 +91,11 @@ public class AppServiceImpl extends ServiceImpl<AppMapper, App> implements AppSe
     // 截图服务
     @Resource
     private ScreenshotService screenshotService;
+    @Resource
+    private AiCodeGenTypeRoutingService aiCodeGenTypeRoutingService;
 
     /**
-     * 当前进程内，生成、部署和删除共用应用级互斥。
+     * 当前进程内，生成、构建、部署和删除共用应用级互斥。
      */
     private final Set<Long> activeAppOperations = ConcurrentHashMap.newKeySet();
 
@@ -108,9 +111,8 @@ public class AppServiceImpl extends ServiceImpl<AppMapper, App> implements AppSe
         app.setInitPrompt(initPrompt);
         app.setAppName(StrUtil.sub(initPrompt.trim(), 0, 12));
         app.setUserId(loginUser.getId());
-        // 新应用默认使用 Vue 工程生成模式。
-        app.setCodeGenType(CodeGenTypeEnum.VUE_PROJECT.getValue());
-//        app.setCodeGenType(CodeGenTypeEnum.MULTI_FILE.getValue());
+        CodeGenTypeEnum codeGenTypeEnum = aiCodeGenTypeRoutingService.routeCodeGenType(initPrompt);
+        app.setCodeGenType(codeGenTypeEnum.getValue());
         app.setPriority(AppConstant.DEFAULT_PRIORITY);
         boolean result = this.save(app);
         ThrowUtils.throwIf(!result, ErrorCode.OPERATION_ERROR, "应用创建失败");
@@ -151,6 +153,27 @@ public class AppServiceImpl extends ServiceImpl<AppMapper, App> implements AppSe
             // 7. 执行器按模式处理文本或 Vue 工具事件，并在收尾时保存本轮 AI 记录。
             return streamHandlerExecutor.doExecute(codeStream, chatHistoryService, id, loginUser, type);
         }, activeAppOperations::remove, true);
+    }
+
+    @Override
+    public boolean rebuildApp(Long appId, User loginUser) {
+        validLoginUser(loginUser);
+        ThrowUtils.throwIf(appId == null || appId <= 0, ErrorCode.PARAMS_ERROR);
+        acquireAppOperation(appId);
+        try {
+            App app = getExistingApp(appId);
+            ThrowUtils.throwIf(!loginUser.getId().equals(app.getUserId()), ErrorCode.NO_AUTH_ERROR, "无权限构建该应用");
+            String vueType = CodeGenTypeEnum.VUE_PROJECT.getValue();
+            ThrowUtils.throwIf(!vueType.equals(app.getCodeGenType()), ErrorCode.PARAMS_ERROR, "仅 Vue 工程支持重新构建");
+            Path project = Path.of(AppConstant.CODE_OUTPUT_ROOT_DIR, vueType + "_" + appId);
+            ThrowUtils.throwIf(!VueProjectBuilder.hasProjectSource(project), ErrorCode.NOT_FOUND_ERROR,
+                    "未找到已保存的 Vue 工程源码");
+            ThrowUtils.throwIf(!vueProjectBuilder.buildProject(project.toString()), ErrorCode.SYSTEM_ERROR,
+                    "Vue 项目构建失败，请查看后端日志");
+            return true;
+        } finally {
+            activeAppOperations.remove(appId);
+        }
     }
 
     @Override
@@ -368,7 +391,7 @@ public class AppServiceImpl extends ServiceImpl<AppMapper, App> implements AppSe
     }
 
     private void acquireAppOperation(Long appId) {
-        ThrowUtils.throwIf(!activeAppOperations.add(appId), ErrorCode.OPERATION_ERROR, "应用正在生成、部署或删除，请稍后重试");
+        ThrowUtils.throwIf(!activeAppOperations.add(appId), ErrorCode.OPERATION_ERROR, "应用正在生成、构建、部署或删除，请稍后重试");
     }
 
     @Override

@@ -52,7 +52,8 @@ try {
 
     foreach ($path in @("$appDirectory/", "$appDirectory/index.html", $appDirectory, "$singleDirectory/")) {
         $response = Get-Preview $path
-        Assert-Preview ($response.StatusCode -eq 200 -and $response.Content -eq $html) "directory index and UTF-8: $path"
+        Assert-Preview ($response.StatusCode -eq 200 -and $response.Content.StartsWith($html)) "directory index and UTF-8: $path"
+        Assert-Preview ($response.Content.Contains('byu:preview-editor:connect')) "visual editor bridge: $path"
         Assert-Preview (([string]$response.Headers['Content-Type']).Contains('text/html') -and ([string]$response.Headers['Content-Type']).Contains('utf-8')) "HTML MIME and charset: $path"
     }
     Assert-Preview (([string]$response.Headers['Server']).StartsWith('nginx/')) 'files are served directly by Nginx'
@@ -76,7 +77,7 @@ try {
     Assert-Preview ($preflight.StatusCode -eq 204) 'CORS preflight'
     $post = Get-Preview "$appDirectory/index.html" -Method Post
     Assert-Preview ($post.StatusCode -eq 405) 'read-only preview'
-    foreach ($path in @('', "$appDirectory/missing.js", "$appDirectory/.env", "$appDirectory/%2eenv", 'unknown_123/index.html', 'html_0/', "$appDirectory/../../application-local.yml")) {
+    foreach ($path in @('', '__preview-editor.html', "$appDirectory/missing.js", "$appDirectory/.env", "$appDirectory/%2eenv", 'unknown_123/index.html', 'html_0/', "$appDirectory/../../application-local.yml")) {
         $missing = Get-Preview $path
         Assert-Preview ($missing.StatusCode -eq 404) "missing or disallowed resource: $path"
     }

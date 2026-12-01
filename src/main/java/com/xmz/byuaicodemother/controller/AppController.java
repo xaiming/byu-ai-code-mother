@@ -114,6 +114,13 @@ public class AppController {
         return ResultUtils.success(deployUrl);
     }
 
+    /** 使用已保存的 Vue 源码重新构建预览。 */
+    @PostMapping("/rebuild")
+    public BaseResponse<Boolean> rebuildApp(@RequestParam Long appId, HttpServletRequest request) {
+        User loginUser = userService.getLoginUser(request);
+        return ResultUtils.success(appService.rebuildApp(appId, loginUser));
+    }
+
     /**
      * 与应用对话并生成代码，SSE 分片采用 JSON 编码以保留空格、换行和引号。
      */

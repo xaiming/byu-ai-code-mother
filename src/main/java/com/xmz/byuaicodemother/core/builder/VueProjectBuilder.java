@@ -33,9 +33,14 @@ public class VueProjectBuilder {
         return Mono.fromCallable(() -> buildProject(projectPath)).subscribeOn(Schedulers.boundedElastic());
     }
 
+    public static boolean hasProjectSource(Path project) {
+        return Files.isDirectory(project, LinkOption.NOFOLLOW_LINKS)
+                && Files.isRegularFile(project.resolve("package.json"), LinkOption.NOFOLLOW_LINKS);
+    }
+
     public boolean buildProject(String projectPath) {
         Path project = Path.of(projectPath).toAbsolutePath().normalize();
-        if (!Files.isRegularFile(project.resolve("package.json"), LinkOption.NOFOLLOW_LINKS)) {
+        if (!hasProjectSource(project)) {
             log.warn("Vue 工程缺少 package.json，目录为 {}", project);
             return false;
         }

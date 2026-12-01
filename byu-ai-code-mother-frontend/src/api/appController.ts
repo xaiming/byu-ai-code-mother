@@ -151,6 +151,18 @@ export async function appControllerGetAppVoById(
   })
 }
 
+/** 使用已保存的 Vue 源码重新构建预览 POST /app/rebuild */
+export async function appControllerRebuildApp(
+  params: { appId: string },
+  options?: { [key: string]: any },
+) {
+  return request<API.BaseResponseBoolean>('/app/rebuild', {
+    method: 'POST',
+    params,
+    ...(options || {}),
+  })
+}
+
 /** 此处后端没有提供注释 POST /app/good/list/page/vo */
 export async function appControllerListGoodAppVoByPage(
   body: API.AppQueryRequest,

@@ -33,6 +33,7 @@ public class ReasoningStreamingChatModelConfig {
                 .baseUrl(baseUrl)
                 .modelName(modelName)
                 .maxTokens(maxTokens)
+                .reasoningEffort("low")
                 .logRequests(true)
                 .logResponses(true)
                 .build();

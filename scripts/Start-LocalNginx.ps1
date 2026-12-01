@@ -98,6 +98,7 @@ foreach ($directory in @($publishPath, $previewPath, "$runtimeRoot/conf", "$runt
     New-Item -ItemType Directory -Path $directory -Force | Out-Null
 }
 Copy-Item -LiteralPath (Join-Path $NginxHome 'conf/mime.types') -Destination "$runtimeRoot/conf/mime.types" -Force
+Copy-Item -LiteralPath (Join-Path $workspaceRoot 'deploy/nginx/preview-editor.html') -Destination "$runtimeRoot/conf/preview-editor.html" -Force
 # Windows PowerShell 5.1 otherwise reads BOM-less UTF-8 as the system code page.
 # Misdecoded multibyte comments can consume a newline and hide the next directive.
 $template = Get-Content -LiteralPath (Join-Path $workspaceRoot 'deploy/nginx/nginx.conf.template') -Raw -Encoding UTF8

@@ -32,6 +32,9 @@ public interface AppService extends IService<App> {
      */
     Flux<String> chatToGenCode(Long appId, String message, User loginUser);
 
+    /** 重新构建自己应用的 Vue 预览。 */
+    boolean rebuildApp(Long appId, User loginUser);
+
     /**
      * 部署自己的应用，发布成功后返回稳定的站点访问地址。
      */
