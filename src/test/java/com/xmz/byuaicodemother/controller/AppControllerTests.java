@@ -10,6 +10,7 @@ import com.xmz.byuaicodemother.ai.AiCodeGeneratorServiceFactory;
 import com.xmz.byuaicodemother.ai.AiCodeGenTypeRoutingService;
 import com.xmz.byuaicodemother.ai.model.message.AiResponseMessage;
 import com.xmz.byuaicodemother.ai.tools.FileWriteTool;
+import com.xmz.byuaicodemother.ai.tools.ToolManager;
 import com.xmz.byuaicodemother.aop.AuthInterceptor;
 import com.xmz.byuaicodemother.constant.AppConstant;
 import com.xmz.byuaicodemother.constant.UserConstant;
@@ -178,6 +179,7 @@ class AppControllerTests {
         vueProjectBuilder = mock(VueProjectBuilder.class);
         JsonMessageStreamHandler jsonMessageStreamHandler = new JsonMessageStreamHandler();
         ReflectionTestUtils.setField(jsonMessageStreamHandler, "vueProjectBuilder", vueProjectBuilder);
+        ReflectionTestUtils.setField(jsonMessageStreamHandler, "toolManager", new ToolManager(List.of(new FileWriteTool())));
         StreamHandlerExecutor streamHandlerExecutor = new StreamHandlerExecutor();
         ReflectionTestUtils.setField(streamHandlerExecutor, "jsonMessageStreamHandler", jsonMessageStreamHandler);
         ReflectionTestUtils.setField(appService, "streamHandlerExecutor", streamHandlerExecutor);

@@ -1,10 +1,12 @@
 package com.xmz.byuaicodemother.core.handler;
 
-import cn.hutool.core.io.FileUtil;
 import cn.hutool.core.util.StrUtil;
+import cn.hutool.json.JSONException;
 import cn.hutool.json.JSONObject;
 import cn.hutool.json.JSONUtil;
 import com.xmz.byuaicodemother.ai.model.message.*;
+import com.xmz.byuaicodemother.ai.tools.BaseTool;
+import com.xmz.byuaicodemother.ai.tools.ToolManager;
 import com.xmz.byuaicodemother.constant.AppConstant;
 import com.xmz.byuaicodemother.core.builder.VueProjectBuilder;
 import com.xmz.byuaicodemother.exception.BusinessException;
@@ -29,6 +31,9 @@ public class JsonMessageStreamHandler {
 
     @Resource
     private VueProjectBuilder vueProjectBuilder;
+
+    @Resource
+    private ToolManager toolManager;
 
     /**
      * 处理 TokenStream（VUE_PROJECT）
@@ -73,26 +78,31 @@ public class JsonMessageStreamHandler {
             case TOOL_REQUEST -> {
                 ToolRequestMessage toolRequestMessage = JSONUtil.toBean(chunk, ToolRequestMessage.class);
                 String toolId = toolRequestMessage.getId();
+                BaseTool tool = toolManager.getTool(toolRequestMessage.getName());
                 // 同一个工具 ID 可能收到多个请求分片，进度提示只发一次。
-                yield StrUtil.isNotBlank(toolId) && seenToolIds.add(toolId) ? "\n\n[选择工具] 写入文件\n\n" : "";
+                yield tool != null && StrUtil.isNotBlank(toolId) && seenToolIds.add(toolId)
+                        ? "\n\n[选择工具] " + tool.getDisplayName() + "\n\n" : "";
             }
             case TOOL_EXECUTED -> {
-                ToolExecutedMessage toolExecutedMessage = JSONUtil.toBean(chunk, ToolExecutedMessage.class);
-                JSONObject jsonObject = JSONUtil.parseObj(toolExecutedMessage.getArguments());
-                String relativeFilePath = jsonObject.getStr("relativeFilePath");
-                String suffix = FileUtil.getSuffix(relativeFilePath);
-                String content = jsonObject.getStr("content");
-                String result = String.format("""
-                        [工具调用] 写入文件 %s
-                        ```%s
-                        %s
-                        ```
-                        """, relativeFilePath, suffix, content);
-                // 将文件路径和代码块同时交给前端及历史记录，刷新后也能看到本轮生成内容。
-                String output = String.format("\n\n%s\n\n", result);
+                ToolExecutedMessage message = JSONUtil.toBean(chunk, ToolExecutedMessage.class);
+                String output = "\n\n" + formatToolExecution(message) + "\n\n";
                 chatHistoryStringBuilder.append(output);
                 yield output;
             }
         };
+    }
+
+    private String formatToolExecution(ToolExecutedMessage message) {
+        BaseTool tool = toolManager.getTool(message.getName());
+        if (tool == null) {
+            return "[工具调用] 工具执行失败：未注册该工具";
+        }
+        try {
+            JSONObject arguments = StrUtil.isBlank(message.getArguments())
+                    ? new JSONObject() : JSONUtil.parseObj(message.getArguments());
+            return tool.formatResult(arguments, message.getResult(), message.isFailed());
+        } catch (JSONException e) {
+            return "[工具调用] " + tool.getDisplayName() + "\n工具执行失败：参数格式无效";
+        }
     }
 }

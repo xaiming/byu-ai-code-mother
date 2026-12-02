@@ -78,22 +78,37 @@ class AiCodeGeneratorFacadeAppTests {
         Path appDir = root.resolve(type.getValue() + "_" + appId);
         assertEquals("<html><h1>original</h1></html>", Files.readString(appDir.resolve("index.html")));
 
-        facade.generateAndSaveCodeStream("修改标题", type, appId).blockLast(Duration.ofSeconds(5));
+        String editPrompt = "修改标题\n\n【可视化编辑目标】\nHTML 标签：h1\nCSS 选择器：html > body > h1";
+        facade.generateAndSaveCodeStream(editPrompt, type, appId).blockLast(Duration.ofSeconds(5));
         assertEquals("<html><h1>updated</h1></html>", Files.readString(appDir.resolve("index.html")));
         facade.generateAndSaveCodeStream("创建另一个网站", type, otherAppId).blockLast(Duration.ofSeconds(5));
         assertEquals("<html><h1>other</h1></html>", Files.readString(root.resolve(type.getValue() + "_" + otherAppId).resolve("index.html")));
         assertEquals("<html><h1>updated</h1></html>", Files.readString(appDir.resolve("index.html")));
         if (type == CodeGenTypeEnum.HTML) {
             verify(generator).generateHtmlCodeStream("创建网站");
-            verify(generator).generateHtmlCodeStream("修改标题");
+            verify(generator).generateHtmlCodeStream(editPrompt);
             verify(generator).generateHtmlCodeStream("创建另一个网站");
         } else {
             assertEquals("body { color: red; }", Files.readString(appDir.resolve("style.css")));
             assertEquals("console.log('ok');", Files.readString(appDir.resolve("script.js")));
             verify(generator).generateMultiFileCodeStream("创建网站");
-            verify(generator).generateMultiFileCodeStream("修改标题");
+            verify(generator).generateMultiFileCodeStream(editPrompt);
             verify(generator).generateMultiFileCodeStream("创建另一个网站");
         }
+    }
+
+    @Test
+    void singleFileTextReplyPreservesTheExistingPage() throws Exception {
+        CodeGenTypeEnum type = CodeGenTypeEnum.HTML;
+        long appId = newApp(type);
+        String previous = "<!DOCTYPE html><html><h1>原网页</h1></html>";
+        when(generator.generateHtmlCodeStream("创建")).thenReturn(Flux.just(previous));
+        when(generator.generateHtmlCodeStream("刚才改了什么")).thenReturn(Flux.just("我创建了一个页面。"));
+        facade.generateAndSaveCodeStream("创建", type, appId).blockLast(Duration.ofSeconds(5));
+
+        assertEquals("我创建了一个页面。", facade.generateAndSaveCodeStream("刚才改了什么", type, appId)
+                .blockLast(Duration.ofSeconds(5)));
+        assertEquals(previous, Files.readString(root.resolve("html_" + appId).resolve("index.html")));
     }
 
     @ParameterizedTest

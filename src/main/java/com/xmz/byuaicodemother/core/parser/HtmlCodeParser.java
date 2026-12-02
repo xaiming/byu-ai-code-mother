@@ -13,6 +13,8 @@ import java.util.regex.Pattern;
 public class HtmlCodeParser implements CodeParser<HtmlCodeResult> {
 
     private static final Pattern HTML_CODE_PATTERN = Pattern.compile("```html\\s*\\n([\\s\\S]*?)```", Pattern.CASE_INSENSITIVE);
+    private static final Pattern RAW_HTML_START = Pattern.compile("^(?:<!doctype\\s+html\\b|<!--|<[a-z][a-z0-9:_-]*(?=[\\s/>]))",
+            Pattern.CASE_INSENSITIVE);
 
     @Override
     public HtmlCodeResult parseCode(String codeContent) {
@@ -21,8 +23,8 @@ public class HtmlCodeParser implements CodeParser<HtmlCodeResult> {
         String htmlCode = extractHtmlCode(codeContent);
         if (htmlCode != null && !htmlCode.trim().isEmpty()) {
             result.setHtmlCode(htmlCode.trim());
-        } else {
-            // 如果没有找到代码块，将整个内容作为HTML
+        } else if (RAW_HTML_START.matcher(codeContent.trim()).find()) {
+            // 兼容直接返回 HTML 的模型，普通对话不覆盖已有预览。
             result.setHtmlCode(codeContent.trim());
         }
         return result;

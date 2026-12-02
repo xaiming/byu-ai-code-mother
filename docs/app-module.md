@@ -63,14 +63,16 @@
 
 1. 调用 `/add`，提交 `initPrompt` 并取得应用 id。
 2. 对话页先查询下文的应用对话历史。仅当当前用户是创建者，且首次查询成功并返回空记录时，调用 `GET /api/app/chat/gen/code?appId=应用id`。省略 `message` 时，后端仅在该应用尚无历史的情况下使用数据库中的 `initPrompt`。
-3. 后续修改仍调用该接口，通过 `message` 传入修改要求；后端读取该应用当前的代码作为上下文。
+3. 后续修改仍调用该接口，通过 `message` 传入修改要求。在网页预览中选中元素后，前端将标签、CSS 选择器和元素文本一并附在消息中。
 
 生成服务仅允许创建者调用，代码生成类型以数据库记录为准。
 单文件输出到 `tmp/code_output/html_应用id/index.html`；多文件输出到
 `tmp/code_output/multi_file_应用id/` 下的 `index.html`、`style.css` 和 `script.js`。
 Vue 工程由工具写入 `tmp/code_output/vue_project_应用id/`。工具流结束后，`VueProjectBuilder` 安装依赖并构建 `dist`。同一应用后续生成复用原目录，发布时使用独立的 `deployKey`。
 当前进程内同一应用同时只运行一轮生成，完成、失败或取消时释放占用。流被取消时记录中断。
-每轮调用模型一次。多文件应用创建和修改时都要求模型输出完整的 HTML、CSS 和 JavaScript，保存器在三个文件齐全时写入。
+原生模式通过对话记忆提供上下文。单文件模式返回一份完整的 HTML。多文件模式返回完整的 HTML、CSS 和 JavaScript，保存器在三个文件齐全时写入。
+
+Vue 工程模式会先列出目录并读取相关源码，再替换文件中唯一匹配的片段。模型也可以新增、整体写入或删除单个文件。工具按当前应用隔离源码目录。对话流会显示执行的操作和路径，局部替换会同时显示修改前后的片段。
 
 响应为 UTF-8 编码的 `text/event-stream`：
 
@@ -173,9 +175,10 @@ Controller 负责接收 HTTP 参数、获取当前登录用户、调用业务方
 并验证绕过 Controller 直接调用 Service 时仍执行权限、名称和列表范围校验，
 以及生成接口的 SSE 编码、初始化提示词、错误事件和并发占用释放。
 `AiCodeGeneratorFacadeAppTests` 使用模拟模型响应，验证按应用 id 保存、目录复用、上下文隔离和失败时保留原文件。
+`VueProjectEditingTests` 验证模型的工程工具调用以及局部修改。启用 `-Dbyu.vue.edit.integration=true` 后，还会通过 Docker 构建一个无需下载依赖的测试工程，验证修改后的预览产物。
 `scripts/Test-LocalPreview.ps1` 对真实 Nginx 进行 HTTP 检查，覆盖目录首页、单文件模式、CSS/JS/图片、HEAD、UTF-8、缓存刷新、跨域、缺失资源和只读访问，并清理测试文件。前端真实后端联调测试同时验证 AI 生成后自动展示 Nginx 预览及 JavaScript 交互。
 
 ```powershell
-.\mvnw.cmd -Dtest=AppControllerTests,AiCodeGeneratorFacadeAppTests,UserServiceLoginStateTests,CodeParserTest,MultiFileStreamSaveTest test
+.\mvnw.cmd -Dtest=AppControllerTests,AiCodeGeneratorFacadeAppTests,VueProjectEditingTests,UserServiceLoginStateTests,CodeParserTest,MultiFileStreamSaveTest test
 .\scripts\Test-LocalPreview.ps1
 ```
