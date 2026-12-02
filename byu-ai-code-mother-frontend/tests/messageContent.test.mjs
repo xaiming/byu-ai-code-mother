@@ -7,7 +7,7 @@ const source = await readFile(new URL('../src/utils/messageContent.ts', import.m
 const { outputText } = ts.transpileModule(source, {
   compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
 })
-const { parseMessageContent } = await import(
+const { parseMessageContent, summarizeMessageContent } = await import(
   `data:text/javascript;base64,${Buffer.from(outputText).toString('base64')}`
 )
 
@@ -44,10 +44,69 @@ test('支持波浪线围栏、空语言和语言后附带的文件名', () => {
   assert.deepEqual(
     parseMessageContent('~~~css style.css\n.title { color: red; }\n~~~~\n```\nplain\n```'),
     [
-      { type: 'code', content: '.title { color: red; }\n', language: 'css', closed: true },
+      {
+        type: 'code',
+        content: '.title { color: red; }\n',
+        language: 'css',
+        closed: true,
+        fileName: 'style.css',
+      },
       { type: 'code', content: 'plain\n', language: '', closed: true },
     ],
   )
+})
+
+test('原生模式按保存路径列出文件，保留正文和原始源码', () => {
+  const code = '  <h1>你好</h1>\r\n'
+  const reply = summarizeMessageContent(
+    `已完成页面。\r\n**index.html**\r\n\`\`\`html\r\n${code}\`\`\`\r\n\`\`\`css styles.css\nbody {}\n\`\`\`\n\`\`\`js\nconsole.log(1);\n\`\`\``,
+    'multi_file',
+  )
+  assert.equal(reply.text, '已完成页面。')
+  assert.deepEqual(
+    reply.files.map((file) => file.name),
+    ['index.html', 'style.css', 'script.js'],
+  )
+  assert.equal(reply.files[0].sections[0].code.content, code)
+  assert.deepEqual(reply.tools, [])
+  const rawHtml = '<!DOCTYPE html>\n<html><body>完整页面</body></html>'
+  assert.equal(summarizeMessageContent(rawHtml, 'html').files[0].sections[0].code.content, rawHtml)
+})
+
+test('Vue 工具归入文件操作，读取与失败调用不冒充生成文件', () => {
+  const reply = summarizeMessageContent(
+    [
+      '开始调整。',
+      '[选择工具] 读取目录',
+      '[工具调用] 读取目录 项目根目录',
+      '[工具调用] 读取文件 src/App.vue',
+      '[工具调用] 写入文件 src/App.vue',
+      '```vue\n<template>初始</template>\n```',
+      '[工具调用] 修改文件 src/App.vue',
+      '替换前：\n```vue\n初始\n```',
+      '替换后\n```vue\n更新\n```',
+      '[工具调用] 删除文件 src/Unused.vue',
+      '[工具调用] 写入文件 src/failed.js\n工具执行失败：文件不可写',
+      '[选择工具] 读取文件',
+    ].join('\n\n'),
+    'vue_project',
+    true,
+  )
+  assert.equal(reply.text, '开始调整。')
+  assert.deepEqual(reply.tools, ['读取目录', '读取文件', '写入文件', '修改文件', '删除文件'])
+  assert.equal(reply.pendingTool, '读取文件')
+  assert.deepEqual(
+    reply.files.map(({ name, action }) => [name, action]),
+    [
+      ['src/App.vue', 'modify'],
+      ['src/Unused.vue', 'delete'],
+    ],
+  )
+  assert.deepEqual(
+    reply.files[0].sections.map(({ label }) => label),
+    [undefined, '替换前', '替换后'],
+  )
+  assert.deepEqual(reply.failures, ['写入文件 src/failed.js · 工具执行失败：文件不可写'])
 })
 test('正文中的行内反引号和 HTML 文本不被当作代码围栏', () => {
   const text = '请使用 `index.html`，示例：<script>alert("仅显示文本")</script>\n'

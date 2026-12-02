@@ -682,6 +682,7 @@ onBeforeUnmount(() => {
                   <ChatMessageContent
                     v-if="item.role === 'assistant' && item.content"
                     :content="item.content"
+                    :code-gen-type="app.codeGenType"
                     :streaming="item.status === 'streaming'"
                   />
                   <template v-else>{{

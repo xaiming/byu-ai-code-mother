@@ -906,19 +906,27 @@ async function mockClipboard(page) {
   })
 }
 
-test('AI 代码块按语言高亮并准确复制源码，刷新后仍高亮', async ({ page }) => {
+test('AI 回复默认列出文件，眼睛弹窗按语言高亮并准确复制源码', async ({ page }) => {
   const html = '  <h1 class="title">你好，世界</h1>\n'
   const content = `下面是网站的三个文件：\n\`\`\`html\n${html}\`\`\`\n\`\`\`css\n.title { color: red; }\n\`\`\`\n\`\`\`javascript\nconst title = "你好";\nconsole.log(title);\n\`\`\``
   await mockApi(page, { history: completedHistory(content) })
   await mockClipboard(page)
   await page.goto(`/app/chat/${APP_ID}`)
+  const files = page.getByRole('list', { name: '文件列表' })
+  await expect(files.getByRole('listitem')).toHaveCount(3)
+  await expect(files.getByText('index.html', { exact: true })).toBeVisible()
+  await expect(files.getByText('style.css', { exact: true })).toBeVisible()
+  await expect(files.getByText('script.js', { exact: true })).toBeVisible()
+  await expect(page.locator('.code-block')).toHaveCount(0)
+  const indexButton = files.getByRole('button', { name: '查看 index.html 代码' })
+  await indexButton.click()
+  const viewer = page.getByRole('dialog', { name: '代码 · index.html' })
+  await expect(viewer).toBeVisible()
   const htmlBlock = page.getByRole('region', { name: 'HTML 代码块', exact: true })
-  await expect(page.locator('.code-block')).toHaveCount(3)
+  await expect(page.locator('.code-block')).toHaveCount(1)
   await expect(htmlBlock.locator('code')).toHaveText(html)
   await expect(htmlBlock.locator('.hljs-name').first()).toHaveText('h1')
   await expect(htmlBlock.locator('.hljs-attr')).toHaveText('class')
-  await expect(page.locator('.hljs-selector-class')).toHaveText('.title')
-  await expect(page.locator('.hljs-keyword')).toContainText('const')
   const tokenColor = await htmlBlock
     .locator('.hljs-attr')
     .evaluate((element) => getComputedStyle(element).color)
@@ -932,21 +940,41 @@ test('AI 代码块按语言高亮并准确复制源码，刷新后仍高亮', as
     htmlBlock.getByRole('button', { name: '已复制 HTML 代码', exact: true }),
   ).toBeVisible()
   await page.screenshot({ path: 'test-results/code-highlighting.png', fullPage: true })
+  await page.keyboard.press('Escape')
+  await expect(viewer).toBeHidden()
+  await expect(indexButton).toBeFocused()
+  await files.getByRole('button', { name: '查看 style.css 代码' }).click()
+  await expect(page.locator('.hljs-selector-class')).toHaveText('.title')
+  await page.keyboard.press('Escape')
+  await expect(page.getByRole('dialog')).toBeHidden()
+  await files.getByRole('button', { name: '查看 script.js 代码' }).click()
+  await expect(page.locator('.hljs-keyword')).toContainText('const')
   await page.reload()
+  await expect(page.locator('.code-block')).toHaveCount(0)
+  await indexButton.click()
   await expect(htmlBlock.locator('.hljs-name').first()).toHaveText('h1')
 })
 
-test('流式未闭合的代码块立即高亮，停止后保留完整内容', async ({ page }) => {
+test('流式生成时文件可查看，停止后保留已经收到的代码', async ({ page }) => {
   await mockApi(page)
   const code = '<h1 class="title">流式生成中的页面</h1>\n  <main'
   await mockStream(page, 'slow', `\`\`\`html\n${code}`)
   await page.goto(`/app/chat/${APP_ID}`)
+  const file = page.getByRole('list', { name: '文件列表' }).getByRole('listitem')
+  await expect(file).toContainText('生成中')
+  await expect(page.locator('.code-block')).toHaveCount(0)
+  const view = file.getByRole('button', { name: '查看 index.html 代码' })
+  await view.click()
   const block = page.getByRole('region', { name: 'HTML 代码块', exact: true })
   await expect(block.locator('code')).toHaveText(code)
   await expect(block.locator('.hljs-name').first()).toHaveText('h1')
   await expect(block.locator('.streaming-label')).toHaveText('生成中')
   await expect(page.locator('iframe')).toHaveCount(0)
+  await page.keyboard.press('Escape')
+  await expect(page.getByRole('dialog')).toBeHidden()
   await page.getByRole('button', { name: '停止', exact: true }).click()
+  await expect(file).toContainText('未完成')
+  await view.click()
   await expect(block.locator('.streaming-label')).toHaveCount(0)
   await expect(block.locator('code')).toHaveText(code)
 })
@@ -964,6 +992,9 @@ test('HTML 和未知语言源码仅作为文本显示，长行在手机上不撑
     ),
   })
   await page.goto(`/app/chat/${APP_ID}`)
+  await expect(page.locator('.code-block')).toHaveCount(0)
+  await page.getByRole('button', { name: '查看代码片段' }).click()
+  await expect(page.getByRole('dialog')).toBeVisible()
   await expect(page.locator('.code-block code')).toHaveText(code)
   await expect(page.locator('#injected-code, #injected-text')).toHaveCount(0)
   expect(await page.evaluate(() => globalThis.__unsafe)).toBeUndefined()
@@ -976,4 +1007,42 @@ test('HTML 和未知语言源码仅作为文本显示，长行在手机上不撑
     true,
   )
   await page.screenshot({ path: 'test-results/code-highlighting-mobile.png', fullPage: true })
+})
+
+test('Vue 回复显示工具和文件，眼睛弹窗展示同一文件的修改前后', async ({ page }) => {
+  const content = [
+    '已更新首页标题。',
+    '[工具调用] 读取目录 项目根目录',
+    '[工具调用] 读取文件 src/App.vue',
+    '[工具调用] 写入文件 src/styles/base.css\n```css\nbody { margin: 0; }\n```',
+    '[工具调用] 修改文件 src/App.vue\n\n替换前\n```vue\n<h1>旧标题</h1>\n```\n\n替换后\n```vue\n<h1>新标题</h1>\n```',
+    '[工具调用] 删除文件 src/Unused.vue',
+  ].join('\n\n')
+  await mockApi(page, { history: completedHistory(content), app: { codeGenType: 'vue_project' } })
+  await page.goto(`/app/chat/${APP_ID}`)
+
+  const tools = page.getByRole('list', { name: '使用工具' })
+  await expect(tools.getByRole('listitem')).toHaveText([
+    '读取目录',
+    '读取文件',
+    '写入文件',
+    '修改文件',
+    '删除文件',
+  ])
+  const files = page.getByRole('list', { name: '文件列表' })
+  await expect(files.getByRole('listitem')).toHaveCount(3)
+  const removed = files.getByRole('listitem').filter({ hasText: 'src/Unused.vue' })
+  await expect(removed).toContainText('已删除')
+  await expect(removed.getByRole('button')).toHaveCount(0)
+  await expect(page.getByText('旧标题', { exact: true })).toHaveCount(0)
+  await expect(page.locator('.code-block')).toHaveCount(0)
+  await page.screenshot({ path: 'test-results/assistant-file-list.png', fullPage: true })
+  await files.getByRole('button', { name: '查看 src/App.vue 代码' }).click()
+  const viewer = page.getByRole('dialog', { name: '代码 · src/App.vue' })
+  await expect(viewer.getByText('替换前', { exact: true })).toBeVisible()
+  await expect(viewer.getByText('替换后', { exact: true })).toBeVisible()
+  await expect(viewer.locator('.code-block code')).toHaveText([
+    '<h1>旧标题</h1>',
+    '<h1>新标题</h1>',
+  ])
 })
