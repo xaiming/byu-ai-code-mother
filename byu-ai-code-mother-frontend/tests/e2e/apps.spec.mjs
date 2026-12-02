@@ -510,9 +510,12 @@ test('可视化编辑高亮预览元素，允许移除，并随消息提交选�
   const frame = page.frameLocator('iframe')
   const heading = frame.getByRole('heading', { name: '我的个人博客' })
   const link = frame.getByRole('link', { name: '查看文章' })
-  const editButton = page.getByRole('button', { name: '可视化编辑' })
+  const editButton = page.locator('.preview-title').getByRole('button', { name: '可视化编辑' })
   const selection = page.getByRole('alert').filter({ hasText: '已选中元素' })
   await expect(editButton).toBeEnabled()
+  await expect(
+    page.locator('.chat-composer').getByRole('button', { name: '可视化编辑' }),
+  ).toHaveCount(0)
   await heading.hover()
   await expect(heading).not.toHaveAttribute('data-byu-editor-hover')
   await editButton.click()
@@ -875,8 +878,12 @@ test('手机尺寸首页无横向溢出，对话页可切换网页预览', async
     true,
   )
   await page.screenshot({ path: 'test-results/chat-mobile.png', fullPage: true })
-  await page.getByRole('button', { name: '对话', exact: true }).click()
-  await page.getByRole('button', { name: '可视化编辑' }).click()
+  await page.setViewportSize({ width: 320, height: 844 })
+  const toolbar = page.locator('.preview-toolbar')
+  const editButton = toolbar.getByRole('button', { name: '可视化编辑' })
+  await expect(editButton).toBeVisible()
+  expect(await toolbar.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true)
+  await editButton.click()
   await page.frameLocator('iframe').getByRole('link', { name: '查看文章' }).click()
   await expect(page.getByRole('alert').filter({ hasText: '已选中元素' })).toContainText('#articles')
   await expect(page.getByRole('textbox', { name: '输入消息' })).toBeVisible()

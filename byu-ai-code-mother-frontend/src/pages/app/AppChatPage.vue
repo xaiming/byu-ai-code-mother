@@ -759,7 +759,7 @@ onBeforeUnmount(() => {
               <div class="chat-composer-footer">
                 <span v-if="generating">正在生成，请稍候…</span>
                 <span v-else-if="rebuilding">正在构建预览，请稍候…</span>
-                <span v-else-if="editing">点击预览中的元素进行选择</span>
+                <span v-else-if="editing && !selectedElement">点击预览中的元素进行选择</span>
                 <span v-else>Enter 发送 · Shift + Enter 换行</span>
                 <a-button
                   v-if="generating"
@@ -769,27 +769,16 @@ onBeforeUnmount(() => {
                   @click="stopGeneration"
                   ><AppIcon name="stop" :size="14" />停止</a-button
                 >
-                <div v-else class="composer-actions">
-                  <a-button
-                    class="visual-edit-button"
-                    :class="{ selected: editing }"
-                    :aria-pressed="editing"
-                    :disabled="!editorReady || (isBusy && !editing)"
-                    :title="editorReady ? undefined : '预览支持可视化编辑时可用'"
-                    @click="toggleVisualEditing"
-                  >
-                    可视化编辑
-                  </a-button>
-                  <a-button
-                    type="primary"
-                    shape="circle"
-                    class="send-button"
-                    :disabled="!input.trim() || isBusy"
-                    html-type="submit"
-                    aria-label="发送消息"
-                    ><AppIcon name="arrow" :size="20"
-                  /></a-button>
-                </div>
+                <a-button
+                  v-else
+                  type="primary"
+                  shape="circle"
+                  class="send-button"
+                  :disabled="!input.trim() || isBusy"
+                  html-type="submit"
+                  aria-label="发送消息"
+                  ><AppIcon name="arrow" :size="20"
+                /></a-button>
               </div>
             </form>
             <div v-else class="readonly-note">
@@ -809,6 +798,18 @@ onBeforeUnmount(() => {
                 class="preview-status"
                 >已就绪</span
               >
+              <a-button
+                v-if="isOwner"
+                size="small"
+                class="visual-edit-button"
+                :class="{ selected: editing }"
+                :aria-pressed="editing"
+                :disabled="!editorReady || (isBusy && !editing)"
+                :title="editorReady ? undefined : '预览支持可视化编辑时可用'"
+                @click="toggleVisualEditing"
+              >
+                可视化编辑
+              </a-button>
             </div>
             <div class="preview-actions">
               <a-button
@@ -1188,20 +1189,6 @@ onBeforeUnmount(() => {
   color: #a1afa5;
   font-size: 10px;
 }
-.composer-actions {
-  display: flex;
-  align-items: center;
-  flex-shrink: 0;
-  gap: 8px;
-}
-.visual-edit-button {
-  font-size: 12px;
-}
-.visual-edit-button.selected {
-  color: #31523e;
-  border-color: #9dbda9;
-  background: #eef6f0;
-}
 .selected-element {
   margin-bottom: 10px;
   overflow-wrap: anywhere;
@@ -1212,6 +1199,7 @@ onBeforeUnmount(() => {
 .send-button {
   width: 32px;
   height: 32px;
+  flex-shrink: 0;
   display: grid;
   place-items: center;
   background: #31523e;
@@ -1287,6 +1275,7 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 8px;
   padding: 11px 14px;
   min-height: 53px;
@@ -1297,6 +1286,7 @@ onBeforeUnmount(() => {
 .preview-title {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 7px;
   color: #75877a;
   font-size: 12px;
@@ -1310,10 +1300,26 @@ onBeforeUnmount(() => {
   font-size: 10px;
   margin-left: 3px;
 }
+.visual-edit-button {
+  height: 28px;
+  padding-inline: 9px;
+  font-size: 12px;
+}
+.visual-edit-button:not(:disabled) {
+  color: #536f5d;
+  border-color: #dce8df;
+}
+.visual-edit-button:not(:disabled):hover,
+.visual-edit-button.selected {
+  color: #31523e;
+  border-color: #9dbda9;
+  background: #eef6f0;
+}
 .preview-actions {
   display: flex;
   align-items: center;
   gap: 3px;
+  margin-left: auto;
 }
 .preview-actions :deep(.ant-btn) {
   width: 29px;
@@ -1569,6 +1575,25 @@ onBeforeUnmount(() => {
   }
   .preview-panel {
     padding: 12px;
+  }
+  .preview-toolbar {
+    padding-inline: 10px;
+    column-gap: 6px;
+  }
+  .preview-title {
+    gap: 5px;
+  }
+  .preview-status {
+    margin-left: 0;
+  }
+  .visual-edit-button {
+    padding-inline: 7px;
+  }
+  .preview-actions {
+    gap: 2px;
+  }
+  .toolbar-divider {
+    margin-inline: 3px;
   }
   .message-list {
     padding: 20px;

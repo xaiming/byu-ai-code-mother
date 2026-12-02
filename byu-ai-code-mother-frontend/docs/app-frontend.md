@@ -44,7 +44,7 @@ http://127.0.0.1:8082/{codeGenType}_{appId}/
 
 静态预览不依赖登录会话，前端探测使用 `credentials: 'omit'`。Nginx 允许无凭据跨域，支持 iframe 沙箱中来源为 `null` 的脚本模块请求；平台 API 使用来源白名单及登录校验。预览响应自身也包含 CSP 沙箱，新窗口打开时同样保持隔离。8081 提供的部署快照与 8082 的实时生成文件分别存储和访问。
 
-预览服务通过 Nginx 的 `http_addition_module` 把 `deploy/nginx/preview-editor.html` 附加到预览 HTML 响应。更新代码后重新运行 `./scripts/Start-LocalNginx.ps1` 以加载脚本和配置。应用创建者可以在对话输入区点击「可视化编辑」，再从网页预览选择元素。
+预览服务通过 Nginx 的 `http_addition_module` 把 `deploy/nginx/preview-editor.html` 附加到预览 HTML 响应。更新代码后重新运行 `./scripts/Start-LocalNginx.ps1` 以加载脚本和配置。应用创建者可以在网页预览工具栏点击「可视化编辑」，再从预览页面选择元素。
 
 预览可用状态与代码生成成功状态分别维护；代码已成功保存但预览不可用时仍可部署。部署调用 `/app/deploy`，使用返回的 `deployUrl` 展示、复制和访问，不自行拼接发布地址。
 
