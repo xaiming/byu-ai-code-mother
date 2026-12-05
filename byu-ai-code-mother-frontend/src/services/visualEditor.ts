@@ -6,6 +6,15 @@ type PreviewElement = {
   text: string
 }
 
+const editTargetHeading = '【可视化编辑目标】'
+
+export function visualEditMessageText(message: string) {
+  const start = message.lastIndexOf(`\n\n${editTargetHeading}\nHTML 标签：`)
+  return start >= 0 && message.slice(start).includes('\nCSS 选择器：')
+    ? message.slice(0, start)
+    : message
+}
+
 function readElement(value: unknown): PreviewElement | undefined {
   if (!value || typeof value !== 'object') return
   const { tag, selector, text } = value as Partial<PreviewElement>
@@ -77,7 +86,7 @@ export function useVisualEditor() {
     return [
       prompt,
       '',
-      '【可视化编辑目标】',
+      editTargetHeading,
       `HTML 标签：${element.tag}`,
       `CSS 选择器：${element.selector}`,
       element.text ? `元素文本：${element.text}` : '',

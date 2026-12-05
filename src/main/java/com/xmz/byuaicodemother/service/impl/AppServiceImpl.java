@@ -33,6 +33,7 @@ import com.xmz.byuaicodemother.model.enums.ChatHistoryMessageTypeEnum;
 import com.xmz.byuaicodemother.model.enums.CodeGenTypeEnum;
 import com.xmz.byuaicodemother.model.vo.AppVO;
 import com.xmz.byuaicodemother.model.vo.UserVO;
+import com.xmz.byuaicodemother.monitor.MonitorContext;
 import com.xmz.byuaicodemother.ratelimit.RateLimit;
 import com.xmz.byuaicodemother.service.AppService;
 import com.xmz.byuaicodemother.service.ChatHistoryService;
@@ -155,11 +156,13 @@ public class AppServiceImpl extends ServiceImpl<AppMapper, App> implements AppSe
             // 5. 调用模型前先写入用户消息，回填记忆时会跳过这条当前消息。
             ThrowUtils.throwIf(!chatHistoryService.addChatMessage(id, prompt, ChatHistoryMessageTypeEnum.USER.getValue(), userId),
                     ErrorCode.OPERATION_ERROR, "保存对话历史失败");
-
             // 6. 延迟调用生成门面，让模型初始化时的异常也进入流的错误处理。
-            Flux<String> codeStream = Flux.defer(() -> aiCodeGeneratorFacade.generateAndSaveCodeStream(prompt, type, id));
+            MonitorContext monitor = new MonitorContext(userId.toString(), id.toString(), type.getValue());
+            Flux<String> codeStream = Flux.defer(() -> aiCodeGeneratorFacade.generateAndSaveCodeStream(prompt, type, id))
+                    .contextWrite(context -> context.put(MonitorContext.class, monitor));
             // 7. 执行器按模式处理文本或 Vue 工具事件，并在收尾时保存本轮 AI 记录。
             return streamHandlerExecutor.doExecute(codeStream, chatHistoryService, id, loginUser, type);
+
         }, activeAppOperations::remove, true);
     }
 

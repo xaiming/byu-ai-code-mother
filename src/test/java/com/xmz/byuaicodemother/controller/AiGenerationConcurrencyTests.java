@@ -15,6 +15,7 @@ import com.xmz.byuaicodemother.model.enums.CodeGenTypeEnum;
 import com.xmz.byuaicodemother.service.ChatHistoryService;
 import com.xmz.byuaicodemother.service.UserService;
 import dev.langchain4j.community.store.memory.chat.redis.RedisChatMemoryStore;
+import io.micrometer.core.instrument.MeterRegistry;
 import jakarta.servlet.http.HttpServletRequest;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
@@ -22,6 +23,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.redisson.api.RRateLimiter;
 import org.redisson.api.RateType;
 import org.redisson.api.RedissonClient;
@@ -90,6 +92,8 @@ class AiGenerationConcurrencyTests {
     private AiCodeGeneratorServiceFactory generationFactory;
     @Autowired
     private AiCodeGenTypeRoutingServiceFactory routingFactory;
+    @Autowired
+    private MeterRegistry meterRegistry;
 
     @MockitoBean
     private AppMapper appMapper;
@@ -104,7 +108,7 @@ class AiGenerationConcurrencyTests {
     @MockitoBean
     private RedissonClient redisson;
 
-    private final List<Path> htmlOutputs = new ArrayList<>();
+    private final List<Path> nativeOutputs = new ArrayList<>();
 
     @DynamicPropertySource
     static void modelProperties(DynamicPropertyRegistry registry) {
@@ -139,9 +143,11 @@ class AiGenerationConcurrencyTests {
     }
 
     @AfterEach
-    void removeTestHtml() throws IOException {
-        for (Path output : htmlOutputs) {
+    void removeNativeOutputs() throws IOException {
+        for (Path output : nativeOutputs) {
             Files.deleteIfExists(output.resolve("index.html"));
+            Files.deleteIfExists(output.resolve("style.css"));
+            Files.deleteIfExists(output.resolve("script.js"));
             Files.deleteIfExists(output);
         }
     }
@@ -186,23 +192,12 @@ class AiGenerationConcurrencyTests {
     }
 
     @ParameterizedTest(name = "{0} allows ten concurrent SSE streams")
-    @EnumSource(value = CodeGenTypeEnum.class, names = {"HTML", "VUE_PROJECT"})
+    @EnumSource(CodeGenTypeEnum.class)
     @Timeout(35)
     void tenAppsReceiveTheirFirstChunkWhileAllModelStreamsRemainOpen(CodeGenTypeEnum type) throws Exception {
         var batch = new Batch(type);
         MODEL.batch = batch;
-        var bucket = mock(RRateLimiter.class);
-        when(redisson.getRateLimiter(anyString())).thenReturn(bucket);
-        when(bucket.tryAcquire()).thenReturn(true);
-        when(userService.getLoginUser(any())).thenAnswer(invocation -> {
-            HttpServletRequest request = invocation.getArgument(0);
-            return User.builder().id(Long.parseLong(request.getHeader("X-Test-User"))).build();
-        });
-        when(chatHistoryService.addChatMessage(anyLong(), anyString(), anyString(), anyLong())).thenReturn(true);
-        when(redisChatMemoryStore.getMessages(any())).thenReturn(List.of());
-        when(redisChatMemoryStore.getMessagesAsync(any())).thenReturn(CompletableFuture.completedFuture(List.of()));
-        when(redisChatMemoryStore.updateMessagesAsync(any(), anyList())).thenReturn(CompletableFuture.completedFuture(null));
-        when(vueProjectBuilder.buildProjectAsync(anyString())).thenReturn(Mono.just(true));
+        allowGeneration();
 
         var calls = new ArrayList<CompletableFuture<HttpResponse<InputStream>>>();
         var apps = new ArrayList<Long>();
@@ -242,6 +237,13 @@ class AiGenerationConcurrencyTests {
                     }
                     assertTrue(tail.contains("event:done"), tail);
                 }
+                for (int index = 0; index < CLIENT_COUNT; index++) {
+                    var request = meterRegistry.find("ai_model_requests_total").tags(
+                            "app_id", apps.get(index).toString(), "user_id", Integer.toString(index + 1),
+                            "generation_type", type.getValue(), "status", "success").counter();
+                    assertNotNull(request, "Completed model call should record the generation mode and account");
+                    assertEquals(1.0, request.count());
+                }
             } finally {
                 batch.finish.countDown();
                 for (var call : calls) {
@@ -255,14 +257,57 @@ class AiGenerationConcurrencyTests {
         }
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void incompleteMultiFileModelRepliesProduceOneTerminalSseOutcome(boolean repairable) throws Exception {
+        var batch = new Batch(CodeGenTypeEnum.MULTI_FILE);
+        batch.finish.countDown();
+        MODEL.batch = batch;
+        allowGeneration();
+        long appId = createTestApp(CodeGenTypeEnum.MULTI_FILE, 1);
+        String prompt = repairable ? "pet-shop-repairable" : "pet-shop-incomplete";
+        try (HttpClient client = HttpClient.newHttpClient()) {
+            String response = client.send(request(appId, 1, prompt), HttpResponse.BodyHandlers.ofString()).body();
+            assertEquals(3, batch.requests.get());
+            assertTrue(response.contains(repairable ? "event:done" : "event:error"), response);
+            assertFalse(response.contains(repairable ? "event:error" : "event:done"), response);
+            Path output = nativeOutputs.getLast();
+            if (repairable) {
+                assertTrue(response.contains("index.html") && response.contains("style.css") && response.contains("script.js"));
+                assertEquals("<h1>Pet shop</h1>", Files.readString(output.resolve("index.html")));
+                assertEquals("body {}", Files.readString(output.resolve("style.css")));
+                assertEquals("void 0;", Files.readString(output.resolve("script.js")));
+            } else {
+                assertTrue(response.contains("style.css") && response.contains("script.js"), response);
+                assertFalse(Files.exists(output));
+            }
+        }
+    }
+
+    private void allowGeneration() {
+        var bucket = mock(RRateLimiter.class);
+        when(redisson.getRateLimiter(anyString())).thenReturn(bucket);
+        when(bucket.tryAcquire()).thenReturn(true);
+        when(userService.getLoginUser(any())).thenAnswer(invocation -> {
+            HttpServletRequest request = invocation.getArgument(0);
+            return User.builder().id(Long.parseLong(request.getHeader("X-Test-User"))).build();
+        });
+        when(chatHistoryService.addChatMessage(anyLong(), anyString(), anyString(), anyLong())).thenReturn(true);
+        when(redisChatMemoryStore.getMessages(any())).thenReturn(List.of());
+        when(redisChatMemoryStore.getMessagesAsync(any())).thenReturn(CompletableFuture.completedFuture(List.of()));
+        when(redisChatMemoryStore.updateMessagesAsync(any(), anyList())).thenReturn(CompletableFuture.completedFuture(null));
+        when(vueProjectBuilder.buildProjectAsync(anyString())).thenReturn(Mono.just(true));
+
+    }
+
     private long createTestApp(CodeGenTypeEnum type, long userId) {
         long appId = IdUtil.getSnowflakeNextId();
         when(appMapper.selectOneById(appId)).thenReturn(App.builder().id(appId).userId(userId)
                 .codeGenType(type.getValue()).build());
-        if (type == CodeGenTypeEnum.HTML) {
-            var output = Path.of(AppConstant.CODE_OUTPUT_ROOT_DIR, "html_" + appId);
+        if (type != CodeGenTypeEnum.VUE_PROJECT) {
+            var output = Path.of(AppConstant.CODE_OUTPUT_ROOT_DIR, type.getValue() + "_" + appId);
             assertFalse(Files.exists(output));
-            htmlOutputs.add(output);
+            nativeOutputs.add(output);
         }
         return appId;
     }
@@ -338,7 +383,7 @@ class AiGenerationConcurrencyTests {
                 }
                 var messages = request.path("messages");
                 String prompt = messages.get(messages.size() - 1).path("content").asString();
-                String content = run.type == CodeGenTypeEnum.HTML ? "<html><body>" + prompt + "</body></html>" : prompt;
+                String content = responseContent(run.type, prompt);
                 exchange.getResponseHeaders().set("Content-Type", "text/event-stream; charset=utf-8");
                 exchange.sendResponseHeaders(200, 0);
                 var output = exchange.getResponseBody();
@@ -351,6 +396,24 @@ class AiGenerationConcurrencyTests {
             } catch (InterruptedException error) {
                 Thread.currentThread().interrupt();
             }
+        }
+
+        private static String responseContent(CodeGenTypeEnum type, String prompt) {
+            if (prompt.contains("pet-shop-incomplete") || prompt.equals("pet-shop-repairable")) {
+                return "```html\n<h1>Pet shop</h1>\n```\n";
+            }
+            if (prompt.startsWith("【缺少的文件】\nstyle.css、script.js\n")) {
+                return "```css\nbody {}\n```\n";
+            }
+            if (prompt.startsWith("【缺少的文件】\nscript.js\n")) {
+                return "```javascript\nvoid 0;\n```\n";
+            }
+            String html = "<html><body>" + prompt + "</body></html>";
+            return switch (type) {
+                case HTML -> html;
+                case MULTI_FILE -> "```html\n" + html + "\n```\n```css\nbody {}\n```\n```javascript\nvoid 0;\n```\n";
+                case VUE_PROJECT -> prompt;
+            };
         }
 
         private static void chunk(OutputStream output, Map<String, ?> choice) throws IOException {

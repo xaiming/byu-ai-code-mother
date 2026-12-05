@@ -26,7 +26,7 @@ public class FeaturedAppPageCache {
 
     static final String PREFIX = "byu:cache:featured-apps:v1:";
     static final String GENERATION_KEY = PREFIX + "generation";
-    static final Duration TTL = Duration.ofMinutes(5);
+    static final Duration TTL = Duration.ofMinutes(30);
     private static final int MAX_CACHED_PAGE = 10;
 
     private final StringRedisTemplate redis;

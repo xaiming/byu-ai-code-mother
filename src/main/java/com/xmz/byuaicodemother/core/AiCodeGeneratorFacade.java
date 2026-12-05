@@ -13,6 +13,7 @@ import com.xmz.byuaicodemother.core.saver.CodeFileSaverExecutor;
 import com.xmz.byuaicodemother.exception.BusinessException;
 import com.xmz.byuaicodemother.exception.ErrorCode;
 import com.xmz.byuaicodemother.model.enums.CodeGenTypeEnum;
+import com.xmz.byuaicodemother.monitor.MonitorContext;
 import dev.langchain4j.agent.tool.ToolExecutionRequest;
 import dev.langchain4j.model.chat.response.StreamingHandle;
 import dev.langchain4j.service.TokenStream;
@@ -48,7 +49,7 @@ public class AiCodeGeneratorFacade {
             throw new BusinessException(ErrorCode.PARAMS_ERROR, "生成类型不能为空");
         }
         // 根据 appId 获取相应的 AI 服务实例
-        AiCodeGeneratorService aiCodeGeneratorService = aiCodeGeneratorServiceFactory.getAiCodeGeneratorService(appId);
+        AiCodeGeneratorService aiCodeGeneratorService = aiCodeGeneratorServiceFactory.getAiCodeGeneratorService(appId, codeGenTypeEnum);
         return switch (codeGenTypeEnum) {
             case HTML -> {
                 HtmlCodeResult result = aiCodeGeneratorService.generateHtmlCode(userMessage);
@@ -77,8 +78,24 @@ public class AiCodeGeneratorFacade {
         if (codeGenTypeEnum == null) {
             throw new BusinessException(ErrorCode.PARAMS_ERROR, "生成类型不能为空");
         }
-        // 工厂按应用和生成类型选择模型，并为服务绑定对应应用的对话记忆。
-        AiCodeGeneratorService aiCodeGeneratorService = aiCodeGeneratorServiceFactory.getAiCodeGeneratorService(appId, codeGenTypeEnum);
+        return Flux.deferContextual(context -> {
+            MonitorContext monitor = context.getOrDefault(MonitorContext.class, null);
+            var localEdit = NativeVisualTextEdit.apply(userMessage, codeGenTypeEnum, appId);
+            if (localEdit.isPresent()) {
+                aiCodeGeneratorServiceFactory.invalidateGenerationService(
+                        appId, codeGenTypeEnum, monitor == null ? "unknown" : monitor.userId());
+                return Flux.just(localEdit.get());
+            }
+            // 订阅时读取本次调用的账号，请求跨线程后也能保留监控标签。
+            AiCodeGeneratorService service = monitor == null
+                    ? aiCodeGeneratorServiceFactory.getAiCodeGeneratorService(appId, codeGenTypeEnum)
+                    : aiCodeGeneratorServiceFactory.getAiCodeGeneratorService(appId, codeGenTypeEnum, monitor.userId());
+            return generateCodeStream(userMessage, codeGenTypeEnum, appId, service, monitor);
+        });
+    }
+
+    private Flux<String> generateCodeStream(String userMessage, CodeGenTypeEnum codeGenTypeEnum, Long appId,
+                                            AiCodeGeneratorService aiCodeGeneratorService, MonitorContext monitor) {
         return switch (codeGenTypeEnum) {
             // HTML 和多文件由门面在流结束后解析文本并保存文件。
             case HTML -> {
@@ -87,7 +104,13 @@ public class AiCodeGeneratorFacade {
             }
             case MULTI_FILE -> {
                 Flux<String> codeStream = aiCodeGeneratorService.generateMultiFileCodeStream(userMessage);
-                yield processCodeStream(codeStream, CodeGenTypeEnum.MULTI_FILE, appId);
+                MonitorContext repairMonitor = monitor == null
+                        ? new MonitorContext("unknown", appId.toString(), CodeGenTypeEnum.MULTI_FILE.getValue())
+                        : monitor;
+                yield MultiFileCodeStream.complete(codeStream, userMessage, appId,
+                        prompt -> aiCodeGeneratorServiceFactory.repairMultiFileCodeStream(prompt, repairMonitor),
+                        (incomplete, repaired) -> aiCodeGeneratorServiceFactory
+                                .replaceIncompleteMultiFileReply(appId, incomplete, repaired));
             }
             // Vue 工程由模型调用写文件工具，门面将模型文本和工具回调转为 JSON 事件。
             case VUE_PROJECT -> Flux.defer(() -> processTokenStream(

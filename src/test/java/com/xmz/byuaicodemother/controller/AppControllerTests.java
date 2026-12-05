@@ -642,7 +642,7 @@ class AppControllerTests {
         AiCodeGeneratorService generator = mock(AiCodeGeneratorService.class);
         when(generator.generateVueProjectCodeStream(appId, prompt)).thenReturn(tokens);
         AiCodeGeneratorServiceFactory factory = mock(AiCodeGeneratorServiceFactory.class);
-        when(factory.getAiCodeGeneratorService(appId, type)).thenReturn(generator);
+        when(factory.getAiCodeGeneratorService(appId, type, "1")).thenReturn(generator);
         AiCodeGeneratorFacade facade = new AiCodeGeneratorFacade();
         ReflectionTestUtils.setField(facade, "aiCodeGeneratorServiceFactory", factory);
         when(aiCodeGeneratorFacade.generateAndSaveCodeStream(prompt, type, appId))

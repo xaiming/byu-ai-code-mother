@@ -45,6 +45,7 @@ import java.time.Duration;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
@@ -91,8 +92,7 @@ class VueProjectEditingTests {
                 toolCall("deleteFile", filePath("src/Unused.vue")),
                 toolCall("writeFile", filePath("src/notes.txt").set("content", "更新记录")),
                 toolCall("exit", JSONUtil.createObj()));
-        List<String> expectedToolResults = List.of("src/App.vue", source, "文件修改成功", "文件删除成功", "文件写入成功",
-                "不要继续调用工具，可以输出最终结果了");
+        List<String> expectedToolResults = List.of("src/App.vue", source, "文件修改成功", "文件删除成功", "文件写入成功");
         AtomicInteger step = new AtomicInteger();
         StreamingHandle handle = mock(StreamingHandle.class);
         StreamingChatModel model = new StreamingChatModel() {
@@ -108,29 +108,20 @@ class VueProjectEditingTests {
                     var result = assertInstanceOf(ToolExecutionResultMessage.class, request.messages().getLast());
                     assertTrue(result.text().contains(expectedToolResults.get(index - 1)), result.text());
                 }
-                if (index < actions.size()) {
-                    ToolExecutionRequest action = actions.get(index);
-                    var call = PartialToolCall.builder().index(0).id(action.id()).name(action.name())
-                            .partialArguments("{").build();
-                    handler.onPartialToolCall(call, new PartialToolCallContext(handle));
-                    handler.onCompleteResponse(ChatResponse.builder().aiMessage(AiMessage.from(action)).build());
-                } else {
-                    handler.onPartialResponse(new PartialResponse("修改已完成"), new PartialResponseContext(handle));
-                    handler.onCompleteResponse(ChatResponse.builder().aiMessage(AiMessage.from("修改已完成")).build());
+                ToolExecutionRequest action = actions.get(index);
+                String summary = "exit".equals(action.name()) ? "修改已完成" : null;
+                if (summary != null) {
+                    handler.onPartialResponse(new PartialResponse(summary), new PartialResponseContext(handle));
                 }
+                var call = PartialToolCall.builder().index(0).id(action.id()).name(action.name())
+                        .partialArguments("{").build();
+                handler.onPartialToolCall(call, new PartialToolCallContext(handle));
+                handler.onCompleteResponse(ChatResponse.builder().aiMessage(AiMessage.from(summary, List.of(action))).build());
             }
         };
 
         ToolManager tools = new ToolManager(List.of(directory, reader, modifier, writer, deleter, new ExitTool()));
-        AiCodeGeneratorServiceFactory factory = new AiCodeGeneratorServiceFactory();
-        ReflectionTestUtils.setField(factory, "toolManager", tools);
-        var modelBeans = new StaticListableBeanFactory();
-        modelBeans.addBean("reasoningStreamingChatModel", model);
-        ReflectionTestUtils.setField(factory, "reasoningModels", modelBeans.getBeanProvider(StreamingChatModel.class));
-        ReflectionTestUtils.setField(factory, "redisChatMemoryStore", mockMemoryStore());
-        ReflectionTestUtils.setField(factory, "chatHistoryService", mock(ChatHistoryService.class));
-        AiCodeGeneratorFacade facade = new AiCodeGeneratorFacade();
-        ReflectionTestUtils.setField(facade, "aiCodeGeneratorServiceFactory", factory);
+        AiCodeGeneratorFacade facade = vueFacade(vueFactory(model, tools));
 
         VueProjectBuilder builder = mock(VueProjectBuilder.class);
         when(builder.buildProjectAsync(project.toString())).thenAnswer(invocation -> {
@@ -157,13 +148,54 @@ class VueProjectEditingTests {
         assertTrue(stream.contains("[工具调用] 删除文件 src/Unused.vue"));
         assertTrue(stream.contains("[工具调用] 写入文件 src/notes.txt"));
         assertTrue(stream.contains("[工具调用] 退出工具调用\n[执行结束]"));
-        assertTrue(stream.indexOf("[执行结束]") < stream.indexOf("修改已完成"));
-        assertTrue(stream.indexOf("修改已完成") < stream.indexOf("正在构建 Vue 预览"));
+        assertTrue(stream.indexOf("修改已完成") < stream.indexOf("[执行结束]"));
+        assertTrue(stream.indexOf("[执行结束]") < stream.indexOf("正在构建 Vue 预览"));
         assertTrue(stream.contains("正在构建 Vue 预览"));
         assertTrue(history.toString().contains("替换后"));
         assertFalse(history.toString().contains("<footer>保留</footer>"));
         verify(builder).buildProjectAsync(project.toString());
-        assertEquals(actions.size() + 1, step.get());
+        assertEquals(actions.size(), step.get());
+    }
+
+    @Test
+    void exceedsLangChain4jDefaultRoundLimitAndStopsWhenModelCallsExit() throws Exception {
+        Files.createDirectories(project);
+        int totalRounds = 120;
+        AtomicInteger rounds = new AtomicInteger();
+        try (var modelExecutor = Executors.newSingleThreadExecutor()) {
+            StreamingChatModel model = new StreamingChatModel() {
+                @Override
+                public void doChat(ChatRequest request, StreamingChatResponseHandler handler) {
+                    int number = rounds.incrementAndGet();
+                    modelExecutor.execute(() -> {
+                        String tool = number < totalRounds ? "readDir" : "exit";
+                        handler.onCompleteResponse(ChatResponse.builder()
+                                .aiMessage(AiMessage.from(toolCall(tool, JSONUtil.createObj()))).build());
+                    });
+                }
+            };
+            var facade = vueFacade(vueFactory(model, new ToolManager(List.of(directory, new ExitTool()))));
+            facade.generateAndSaveCodeStream("检查工程后结束", CodeGenTypeEnum.VUE_PROJECT, appId)
+                    .blockLast(Duration.ofSeconds(10));
+            assertEquals(totalRounds, rounds.get());
+        }
+    }
+
+    private static AiCodeGeneratorServiceFactory vueFactory(StreamingChatModel model, ToolManager tools) {
+        AiCodeGeneratorServiceFactory factory = new AiCodeGeneratorServiceFactory();
+        ReflectionTestUtils.setField(factory, "toolManager", tools);
+        var modelBeans = new StaticListableBeanFactory();
+        modelBeans.addBean("reasoningStreamingChatModel", model);
+        ReflectionTestUtils.setField(factory, "reasoningModels", modelBeans.getBeanProvider(StreamingChatModel.class));
+        ReflectionTestUtils.setField(factory, "redisChatMemoryStore", mockMemoryStore());
+        ReflectionTestUtils.setField(factory, "chatHistoryService", mock(ChatHistoryService.class));
+        return factory;
+    }
+
+    private static AiCodeGeneratorFacade vueFacade(AiCodeGeneratorServiceFactory factory) {
+        var facade = new AiCodeGeneratorFacade();
+        ReflectionTestUtils.setField(facade, "aiCodeGeneratorServiceFactory", factory);
+        return facade;
     }
 
     @Test

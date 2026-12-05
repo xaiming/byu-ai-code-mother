@@ -15,7 +15,7 @@ import {
   watchAppGeneration,
 } from '@/services/appChat'
 import { downloadAppCode } from '@/services/appDownload'
-import { useVisualEditor } from '@/services/visualEditor'
+import { useVisualEditor, visualEditMessageText } from '@/services/visualEditor'
 import { useLoginUserStore } from '@/stores/loginUser'
 import { getCodeGenTypeLabel, getPreviewUrl, httpUrl } from '@/config/app'
 import { errorMessage, showError, unwrap } from '@/utils/error'
@@ -109,7 +109,10 @@ async function fetchHistory(appId: string, lastId?: string) {
           {
             id: record.id,
             role: record.messageType === 'user' ? 'user' : 'assistant',
-            content: record.message || '',
+            content:
+              record.messageType === 'user'
+                ? visualEditMessageText(record.message || '')
+                : record.message || '',
             status: record.messageType === 'error' ? 'error' : 'complete',
           },
         ]
@@ -328,7 +331,7 @@ async function sendMessage(content?: string, initial = false) {
   messages.value.push({
     id: `${Date.now()}-${generationId + 1}-user`,
     role: 'user',
-    content: prompt,
+    content: text,
     status: 'complete',
   })
   await streamGeneration(id, initial ? undefined : prompt)
@@ -420,6 +423,10 @@ async function streamGeneration(id: string, text?: string, reconnect = false) {
       hasGeneratedCode.value = (saved?.filesReady ?? hadGeneratedCode) || !!app.value?.deployKey
       generating.value = false
       if (hasGeneratedCode.value) void checkPreview()
+    } else if (hadGeneratedCode || app.value?.deployKey) {
+      hasGeneratedCode.value = true
+      generating.value = false
+      void checkPreview()
     }
   } finally {
     if (current === generationId) {
@@ -752,7 +759,9 @@ onBeforeUnmount(() => {
                 :disabled="isBusy"
                 :rows="3"
                 :maxlength="10000"
-                placeholder="描述更多细节，一步步完善你的应用…"
+                :placeholder="
+                  selectedElement ? '描述对选中元素的修改…' : '描述更多细节，一步步完善你的应用…'
+                "
                 aria-label="输入消息"
                 @keydown="onInputKeydown"
               />

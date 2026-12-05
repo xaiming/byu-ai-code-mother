@@ -12,9 +12,14 @@ import java.util.regex.Pattern;
  */
 public class MultiFileCodeParser implements CodeParser<MultiFileCodeResult> {
 
-    private static final Pattern HTML_CODE_PATTERN = Pattern.compile("```html\\s*\\n([\\s\\S]*?)```", Pattern.CASE_INSENSITIVE);
-    private static final Pattern CSS_CODE_PATTERN = Pattern.compile("```css\\s*\\n([\\s\\S]*?)```", Pattern.CASE_INSENSITIVE);
-    private static final Pattern JS_CODE_PATTERN = Pattern.compile("```(?:js|javascript)\\s*\\n([\\s\\S]*?)```", Pattern.CASE_INSENSITIVE);
+    private static final Pattern HTML_CODE_PATTERN = fileBlock("html|index\\.html");
+    private static final Pattern CSS_CODE_PATTERN = fileBlock("css|style\\.css");
+    private static final Pattern JS_CODE_PATTERN = fileBlock("js|javascript|script\\.js");
+
+    private static Pattern fileBlock(String language) {
+        return Pattern.compile("^ {0,3}(`{3,})(?:" + language + ")[ \\t]*\\R"
+                + "([\\s\\S]*?)^ {0,3}\\1`*[ \\t]*(?=\\r?$)", Pattern.CASE_INSENSITIVE | Pattern.MULTILINE);
+    }
 
     @Override
     public MultiFileCodeResult parseCode(String codeContent) {
@@ -48,7 +53,7 @@ public class MultiFileCodeParser implements CodeParser<MultiFileCodeResult> {
     private String extractCodeByPattern(String content, Pattern pattern) {
         Matcher matcher = pattern.matcher(content);
         if (matcher.find()) {
-            return matcher.group(1);
+            return matcher.group(2);
         }
         return null;
     }

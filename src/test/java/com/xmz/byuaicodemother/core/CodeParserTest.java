@@ -86,6 +86,14 @@ class CodeParserTest {
     }
 
     @Test
+    void keepsBackticksInsideFileContentAndAcceptsFileNameFence() {
+        var result = CodeParser.parseMultiFileCode("```index.html\n<h1>标题</h1>\n```\n"
+                + "````script.js\nconst markdown = '```';\n````");
+        assertEquals("<h1>标题</h1>", result.getHtmlCode());
+        assertEquals("const markdown = '```';", result.getJsCode());
+    }
+
+    @Test
     void simpleParserSelectsFirstMatchingBlock() {
         assertEquals("<h1>A</h1>", CodeParser.parseHtmlCode("```html\n<h1>A</h1>\n```\n```html\n<h1>B</h1>\n```").getHtmlCode());
         assertEquals("a()", CodeParser.parseMultiFileCode("```js\na()\n```\n```javascript\nb()\n```").getJsCode());

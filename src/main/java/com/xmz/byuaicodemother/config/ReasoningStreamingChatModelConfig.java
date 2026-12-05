@@ -1,5 +1,6 @@
 package com.xmz.byuaicodemother.config;
 
+import com.xmz.byuaicodemother.monitor.AiModelMonitorListener;
 import dev.langchain4j.http.client.spring.restclient.SpringRestClient;
 import dev.langchain4j.model.chat.StreamingChatModel;
 import dev.langchain4j.model.openai.OpenAiStreamingChatModel;
@@ -12,11 +13,12 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Scope;
 import org.springframework.core.task.AsyncTaskExecutor;
 
+import java.util.List;
+
 @Configuration
 @ConfigurationProperties(prefix = "langchain4j.open-ai.chat-model")
 @Data
 public class ReasoningStreamingChatModelConfig {
-
     private String baseUrl;
 
     private String apiKey;
@@ -27,7 +29,8 @@ public class ReasoningStreamingChatModelConfig {
     @Bean
     @Scope(ConfigurableBeanFactory.SCOPE_PROTOTYPE)
     public StreamingChatModel reasoningStreamingChatModel(
-            @Qualifier("openAiStreamingChatModelTaskExecutor") AsyncTaskExecutor streamingExecutor) {
+            @Qualifier("openAiStreamingChatModelTaskExecutor") AsyncTaskExecutor streamingExecutor,
+            AiModelMonitorListener aiModelMonitorListener) {
         // 为了测试方便临时修改
         final String modelName = "deepseek-flash";
         final int maxTokens = 393216;
@@ -45,6 +48,7 @@ public class ReasoningStreamingChatModelConfig {
                 .reasoningEffort("low")
                 .logRequests(true)
                 .logResponses(true)
+                .listeners(List.of(aiModelMonitorListener))
                 .build();
     }
 }

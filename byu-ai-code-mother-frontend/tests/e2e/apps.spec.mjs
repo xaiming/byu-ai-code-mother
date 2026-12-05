@@ -504,9 +504,23 @@ test('后续对话发送新要求并在完成前隐藏预览', async ({ page }) 
 })
 
 test('可视化编辑高亮预览元素，允许移除，并随消息提交选中目标', async ({ page }) => {
-  await mockApi(page, { history: completedHistory(), editablePreview: true })
+  await mockApi(page, {
+    history: [
+      ...completedHistory(),
+      historyRecord(
+        3,
+        'user',
+        '修改成旧标题\n\n【可视化编辑目标】\nHTML 标签：h1\nCSS 选择器：html > body > h1\n元素文本：我的个人博客',
+      ),
+      historyRecord(4, 'ai', '标题已更新'),
+    ],
+    editablePreview: true,
+  })
   await mockStream(page, 'manual')
   await page.goto(`/app/chat/${APP_ID}`)
+  await expect(page.locator('.chat-message.user').last().locator('.message-content')).toHaveText(
+    '修改成旧标题',
+  )
   const frame = page.frameLocator('iframe')
   const heading = frame.getByRole('heading', { name: '我的个人博客' })
   const link = frame.getByRole('link', { name: '查看文章' })
@@ -537,6 +551,9 @@ test('可视化编辑高亮预览元素，允许移除，并随消息提交选�
   const input = page.getByRole('textbox', { name: '输入消息' })
   await input.fill('将标题改成红色')
   await input.press('Enter')
+  await expect(page.locator('.chat-message.user').last().locator('.message-content')).toHaveText(
+    '将标题改成红色',
+  )
   await expect(selection).toHaveCount(0)
   await expect(page.locator('iframe')).toHaveCount(0)
   const calls = await page.evaluate(() => globalThis.__sseCalls)
@@ -548,7 +565,7 @@ test('可视化编辑高亮预览元素，允许移除，并随消息提交选�
   await expect(editButton).toBeEnabled()
   await expect(editButton).toHaveAttribute('aria-pressed', 'false')
   await link.click()
-  expect(await link.evaluate(() => location.hash)).toBe('#list')
+  await expect.poll(() => link.evaluate(() => location.hash)).toBe('#list')
 })
 
 test('普通对话完成后保留聊天页和已有网站预览', async ({ page }) => {

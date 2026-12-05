@@ -2,14 +2,13 @@ package com.xmz.byuaicodemother.ai.tools;
 
 import com.xmz.byuaicodemother.constant.AppConstant;
 import com.xmz.byuaicodemother.model.enums.CodeGenTypeEnum;
+import com.xmz.byuaicodemother.utils.SourceFileWriter;
 
 import java.io.IOException;
-import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.Locale;
 import java.util.Set;
@@ -81,16 +80,6 @@ final class ProjectFiles {
     }
 
     static void write(Path path, String content) throws IOException {
-        Path temporary = Files.createTempFile(path.getParent(), ".source-", ".tmp");
-        try {
-            Files.writeString(temporary, content);
-            try {
-                Files.move(temporary, path, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-            } catch (AtomicMoveNotSupportedException ignored) {
-                Files.move(temporary, path, StandardCopyOption.REPLACE_EXISTING);
-            }
-        } finally {
-            Files.deleteIfExists(temporary);
-        }
+        SourceFileWriter.replace(path, content);
     }
 }

@@ -35,16 +35,81 @@ class AiCodeGeneratorFacadeAppTests {
     private final Path root = Path.of(AppConstant.CODE_OUTPUT_ROOT_DIR).toAbsolutePath().normalize();
     private final List<Path> testDirs = new ArrayList<>();
     private AiCodeGeneratorService generator;
+    private AiCodeGeneratorServiceFactory factory;
     private AiCodeGeneratorFacade facade;
 
     @BeforeEach
     void setUp() {
         generator = mock(AiCodeGeneratorService.class);
-        AiCodeGeneratorServiceFactory factory = mock(AiCodeGeneratorServiceFactory.class);
+        factory = mock(AiCodeGeneratorServiceFactory.class);
         when(factory.getAiCodeGeneratorService(anyLong())).thenReturn(generator);
         when(factory.getAiCodeGeneratorService(anyLong(), any(CodeGenTypeEnum.class))).thenReturn(generator);
         facade = new AiCodeGeneratorFacade();
         ReflectionTestUtils.setField(facade, "aiCodeGeneratorServiceFactory", factory);
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = CodeGenTypeEnum.class, names = {"HTML", "MULTI_FILE"})
+    void visualTextEditChangesOnlyTheSelectedHeading(CodeGenTypeEnum type) throws Exception {
+        long appId = newApp(type);
+        Path directory = Files.createDirectories(root.resolve(type.getValue() + "_" + appId));
+        Path index = directory.resolve("index.html");
+        String html = "<!doctype html><html lang=\"zh\"><head><style>h1{color:red}</style></head>\r\n"
+                + "<body><div><header><h1 class=\"title\"><span>  诡事簿  </span></h1></header></div>\r\n"
+                + "<main><h1>诡事簿</h1></main><script>console.log('诡事簿')</script></body></html>\r\n";
+        Files.writeString(index, html);
+        if (type == CodeGenTypeEnum.MULTI_FILE) {
+            Files.writeString(directory.resolve("style.css"), "body { color: red; }");
+            Files.writeString(directory.resolve("script.js"), "console.log('ok');");
+        }
+        String prompt = visualPrompt("修改成魅魔", "html > body > div > header > h1", "诡事簿");
+
+        String response = facade.generateAndSaveCodeStream(prompt, type, appId).blockLast(Duration.ofSeconds(5));
+
+        assertTrue(response.contains("已更新选中元素的文字"));
+        assertEquals(html.replace("<span>  诡事簿  </span>", "<span>  魅魔  </span>"), Files.readString(index));
+        if (type == CodeGenTypeEnum.MULTI_FILE) {
+            assertEquals("body { color: red; }", Files.readString(directory.resolve("style.css")));
+            assertEquals("console.log('ok');", Files.readString(directory.resolve("script.js")));
+        }
+        verify(factory).invalidateGenerationService(appId, type, "unknown");
+        verifyNoInteractions(generator);
+    }
+
+    @Test
+    void visualTextEditRefusesStaleSelectionAndEscapesLiteralMarkup() throws Exception {
+        long appId = newApp(CodeGenTypeEnum.HTML);
+        Path directory = Files.createDirectories(root.resolve("html_" + appId));
+        Path index = directory.resolve("index.html");
+        String html = "<html><body><h1 id=\"title\">当前标题</h1><p>页尾</p></body></html>";
+        Files.writeString(index, html);
+
+        String stale = visualPrompt("修改成魅魔", "#title", "过期标题");
+        assertThrows(BusinessException.class, () -> facade.generateAndSaveCodeStream(stale, CodeGenTypeEnum.HTML, appId)
+                .blockLast(Duration.ofSeconds(5)));
+        assertEquals(html, Files.readString(index));
+
+        String quoted = visualPrompt("将标题改成“<b>新 & 标题</b>”", "#title", "当前标题");
+        facade.generateAndSaveCodeStream(quoted, CodeGenTypeEnum.HTML, appId).blockLast(Duration.ofSeconds(5));
+        assertEquals(html.replace("当前标题", "&lt;b&gt;新 &amp; 标题&lt;/b&gt;"), Files.readString(index));
+        verifyNoInteractions(generator);
+    }
+
+    @Test
+    void visualColorChangeStillUsesTheModel() throws Exception {
+        long appId = newApp(CodeGenTypeEnum.HTML);
+        String prompt = visualPrompt("将标题改成红色", "#title", "标题");
+        String html = "<html><h1 id=\"title\" style=\"color:red\">标题</h1></html>";
+        when(generator.generateHtmlCodeStream(prompt)).thenReturn(Flux.just(html));
+
+        facade.generateAndSaveCodeStream(prompt, CodeGenTypeEnum.HTML, appId).blockLast(Duration.ofSeconds(5));
+
+        verify(generator).generateHtmlCodeStream(prompt);
+        assertEquals(html, Files.readString(root.resolve("html_" + appId).resolve("index.html")));
+    }
+
+    private static String visualPrompt(String text, String selector, String oldText) {
+        return text + "\n\n【可视化编辑目标】\nHTML 标签：h1\nCSS 选择器：" + selector + "\n元素文本：" + oldText;
     }
 
     @AfterEach

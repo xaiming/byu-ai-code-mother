@@ -1,0 +1,1135 @@
+{
+  "id": null,
+  "uid": "byu-ai-model-overview",
+  "title": "AI 模型调用监控",
+  "description": "模型调用、完成成功率、响应耗时、Token 用量和错误。默认查看最近 1 小时；全部模式包含升级前没有模式标签的数据。",
+  "tags": [
+    "AI",
+    "Prometheus"
+  ],
+  "timezone": "browser",
+  "editable": true,
+  "schemaVersion": 41,
+  "version": 1,
+  "refresh": "30s",
+  "time": {
+    "from": "now-1h",
+    "to": "now"
+  },
+  "timepicker": {
+    "refresh_intervals": [
+      "10s",
+      "30s",
+      "1m",
+      "5m"
+    ]
+  },
+  "links": [],
+  "annotations": {
+    "list": []
+  },
+  "templating": {
+    "list": [
+      {
+        "name": "prometheus",
+        "label": "数据源",
+        "type": "datasource",
+        "query": "prometheus",
+        "refresh": 1,
+        "regex": "",
+        "includeAll": false,
+        "multi": false,
+        "options": [],
+        "current": {
+          "selected": true,
+          "text": "Prometheus",
+          "value": "byu-prometheus"
+        }
+      },
+      {
+        "name": "job",
+        "label": "采集任务",
+        "type": "textbox",
+        "query": "yu-ai-code-mother",
+        "current": {
+          "selected": true,
+          "text": "yu-ai-code-mother",
+          "value": "yu-ai-code-mother"
+        },
+        "options": []
+      },
+      {
+        "name": "generation_type",
+        "label": "生成模式",
+        "type": "custom",
+        "query": "HTML 单文件 : html,原生多文件 : multi_file,Vue 工程 : vue_project,未分类 : unknown",
+        "multi": true,
+        "includeAll": true,
+        "allValue": ".*",
+        "current": {
+          "selected": true,
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        },
+        "options": [
+          {
+            "text": "All",
+            "value": "$__all",
+            "selected": true
+          },
+          {
+            "text": "HTML 单文件",
+            "value": "html",
+            "selected": false
+          },
+          {
+            "text": "原生多文件",
+            "value": "multi_file",
+            "selected": false
+          },
+          {
+            "text": "Vue 工程",
+            "value": "vue_project",
+            "selected": false
+          },
+          {
+            "text": "未分类",
+            "value": "unknown",
+            "selected": false
+          }
+        ]
+      },
+      {
+        "name": "model_name",
+        "label": "模型",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "${prometheus}"
+        },
+        "definition": "label_values(ai_model_requests_total{job=~\"${job:regex}\",generation_type=~\"${generation_type:regex}\"},model_name)",
+        "query": {
+          "qryType": 1,
+          "query": "label_values(ai_model_requests_total{job=~\"${job:regex}\",generation_type=~\"${generation_type:regex}\"},model_name)",
+          "refId": "PrometheusVariableQueryEditor-VariableQuery"
+        },
+        "refresh": 2,
+        "sort": 1,
+        "includeAll": true,
+        "allValue": ".*",
+        "multi": true,
+        "current": {
+          "selected": true,
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        },
+        "options": [],
+        "skipUrlSync": false
+      },
+      {
+        "name": "app_id",
+        "label": "应用 ID",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "${prometheus}"
+        },
+        "definition": "label_values(ai_model_requests_total{job=~\"${job:regex}\",generation_type=~\"${generation_type:regex}\",model_name=~\"${model_name:regex}\"},app_id)",
+        "query": {
+          "qryType": 1,
+          "query": "label_values(ai_model_requests_total{job=~\"${job:regex}\",generation_type=~\"${generation_type:regex}\",model_name=~\"${model_name:regex}\"},app_id)",
+          "refId": "PrometheusVariableQueryEditor-VariableQuery"
+        },
+        "refresh": 2,
+        "sort": 1,
+        "includeAll": true,
+        "allValue": ".*",
+        "multi": true,
+        "current": {
+          "selected": true,
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        },
+        "options": [],
+        "skipUrlSync": true
+      },
+      {
+        "name": "user_id",
+        "label": "用户 ID",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "${prometheus}"
+        },
+        "definition": "label_values(ai_model_requests_total{job=~\"${job:regex}\",generation_type=~\"${generation_type:regex}\",model_name=~\"${model_name:regex}\",app_id=~\"${app_id:regex}\"},user_id)",
+        "query": {
+          "qryType": 1,
+          "query": "label_values(ai_model_requests_total{job=~\"${job:regex}\",generation_type=~\"${generation_type:regex}\",model_name=~\"${model_name:regex}\",app_id=~\"${app_id:regex}\"},user_id)",
+          "refId": "PrometheusVariableQueryEditor-VariableQuery"
+        },
+        "refresh": 2,
+        "sort": 1,
+        "includeAll": true,
+        "allValue": ".*",
+        "multi": true,
+        "current": {
+          "selected": true,
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        },
+        "options": [],
+        "skipUrlSync": true
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "采集状态",
+      "description": "仅检查所选采集任务的目标。任一目标抓取失败时显示异常。",
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 4,
+        "h": 4
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${prometheus}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${prometheus}"
+          },
+          "editorMode": "code",
+          "expr": "min(up{job=~\"${job:regex}\"})",
+          "legendFormat": "__auto",
+          "format": "time_series",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "decimals": 0,
+          "noValue": "—",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "green",
+                "value": 1
+              }
+            ]
+          },
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "异常",
+                  "color": "red"
+                },
+                "1": {
+                  "text": "正常",
+                  "color": "green"
+                }
+              }
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "orientation": "auto",
+        "textMode": "value",
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "center"
+      }
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "模型调用量",
+      "description": "所选时间范围内开始的模型请求数。Vue 一次生成可能触发多轮调用。",
+      "gridPos": {
+        "x": 4,
+        "y": 0,
+        "w": 4,
+        "h": 4
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${prometheus}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${prometheus}"
+          },
+          "editorMode": "code",
+          "expr": "sum(increase(ai_model_requests_total{job=~\"${job:regex}\",generation_type=~\"${generation_type:regex}\",model_name=~\"${model_name:regex}\",app_id=~\"${app_id:regex}\",user_id=~\"${user_id:regex}\",status=\"started\"}[$__range]))",
+          "legendFormat": "__auto",
+          "format": "time_series",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "noValue": "—",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "blue"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "orientation": "auto",
+        "textMode": "value",
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "center"
+      }
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "完成成功率",
+      "description": "成功次数 ÷（成功次数 + 失败次数）。暂无完成调用时显示空值。",
+      "gridPos": {
+        "x": 8,
+        "y": 0,
+        "w": 4,
+        "h": 4
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${prometheus}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${prometheus}"
+          },
+          "editorMode": "code",
+          "expr": "(sum(increase(ai_model_requests_total{job=~\"${job:regex}\",generation_type=~\"${generation_type:regex}\",model_name=~\"${model_name:regex}\",app_id=~\"${app_id:regex}\",user_id=~\"${user_id:regex}\",status=\"success\"}[$__range])) or (0 * sum(increase(ai_model_requests_total{job=~\"${job:regex}\",generation_type=~\"${generation_type:regex}\",model_name=~\"${model_name:regex}\",app_id=~\"${app_id:regex}\",user_id=~\"${user_id:regex}\",status=~\"success|error\"}[$__range])))) / (sum(increase(ai_model_requests_total{job=~\"${job:regex}\",generation_type=~\"${generation_type:regex}\",model_name=~\"${model_name:regex}\",app_id=~\"${app_id:regex}\",user_id=~\"${user_id:regex}\",status=~\"success|error\"}[$__range])) > 0)",
+          "legendFormat": "__auto",
+          "format": "time_series",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "decimals": 1,
+          "noValue": "—",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "blue"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "orientation": "auto",
+        "textMode": "value",
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "center"
+      }
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "失败次数",
+      "description": "所选时间范围内以错误结束的模型调用。已有完成调用且无失败时显示 0。",
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 4,
+        "h": 4
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${prometheus}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${prometheus}"
+          },
+          "editorMode": "code",
+          "expr": "(sum(increase(ai_model_requests_total{job=~\"${job:regex}\",generation_type=~\"${generation_type:regex}\",model_name=~\"${model_name:regex}\",app_id=~\"${app_id:regex}\",user_id=~\"${user_id:regex}\",status=\"error\"}[$__range])) or (0 * sum(increase(ai_model_requests_total{job=~\"${job:regex}\",generation_type=~\"${generation_type:regex}\",model_name=~\"${model_name:regex}\",app_id=~\"${app_id:regex}\",user_id=~\"${user_id:regex}\",status=~\"success|error\"}[$__range]))))",
+          "legendFormat": "__auto",
+          "format": "time_series",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "noValue": "—",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "blue"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "orientation": "auto",
+        "textMode": "value",
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "center"
+      }
+    },
+    {
+      "id": 5,
+      "type": "stat",
+      "title": "平均耗时",
+      "description": "响应总耗时增量 ÷ 已计时次数增量，包含成功和失败。",
+      "gridPos": {
+        "x": 16,
+        "y": 0,
+        "w": 4,
+        "h": 4
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${prometheus}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${prometheus}"
+          },
+          "editorMode": "code",
+          "expr": "sum(increase(ai_model_response_duration_seconds_sum{job=~\"${job:regex}\",generation_type=~\"${generation_type:regex}\",model_name=~\"${model_name:regex}\",app_id=~\"${app_id:regex}\",user_id=~\"${user_id:regex}\"}[$__range])) / (sum(increase(ai_model_response_duration_seconds_count{job=~\"${job:regex}\",generation_type=~\"${generation_type:regex}\",model_name=~\"${model_name:regex}\",app_id=~\"${app_id:regex}\",user_id=~\"${user_id:regex}\"}[$__range])) > 0)",
+          "legendFormat": "__auto",
+          "format": "time_series",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "decimals": 2,
+          "noValue": "—",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "blue"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "orientation": "auto",
+        "textMode": "value",
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "center"
+      }
+    },
+    {
+      "id": 6,
+      "type": "stat",
+      "title": "总 Token",
+      "description": "仅累计 token_type=total。模型未返回 Token 统计时无对应数据。",
+      "gridPos": {
+        "x": 20,
+        "y": 0,
+        "w": 4,
+        "h": 4
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${prometheus}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${prometheus}"
+          },
+          "editorMode": "code",
+          "expr": "sum(increase(ai_model_tokens_total{job=~\"${job:regex}\",generation_type=~\"${generation_type:regex}\",model_name=~\"${model_name:regex}\",app_id=~\"${app_id:regex}\",user_id=~\"${user_id:regex}\",token_type=\"total\"}[$__range]))",
+          "legendFormat": "__auto",
+          "format": "time_series",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "decimals": 0,
+          "noValue": "—",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "blue"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "orientation": "auto",
+        "textMode": "value",
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "center"
+      }
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "调用速率",
+      "description": "开始、成功与失败分别展示。开始和结束事件可能落在不同采集窗口。",
+      "gridPos": {
+        "x": 0,
+        "y": 4,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${prometheus}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${prometheus}"
+          },
+          "editorMode": "code",
+          "expr": "sum(rate(ai_model_requests_total{job=~\"${job:regex}\",generation_type=~\"${generation_type:regex}\",model_name=~\"${model_name:regex}\",app_id=~\"${app_id:regex}\",user_id=~\"${user_id:regex}\",status=\"started\"}[$__rate_interval]))",
+          "legendFormat": "开始",
+          "format": "time_series",
+          "instant": false,
+          "range": true,
+          "interval": "10s"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${prometheus}"
+          },
+          "editorMode": "code",
+          "expr": "sum(rate(ai_model_requests_total{job=~\"${job:regex}\",generation_type=~\"${generation_type:regex}\",model_name=~\"${model_name:regex}\",app_id=~\"${app_id:regex}\",user_id=~\"${user_id:regex}\",status=\"success\"}[$__rate_interval]))",
+          "legendFormat": "成功",
+          "format": "time_series",
+          "instant": false,
+          "range": true,
+          "interval": "10s"
+        },
+        {
+          "refId": "C",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${prometheus}"
+          },
+          "editorMode": "code",
+          "expr": "sum(rate(ai_model_requests_total{job=~\"${job:regex}\",generation_type=~\"${generation_type:regex}\",model_name=~\"${model_name:regex}\",app_id=~\"${app_id:regex}\",user_id=~\"${user_id:regex}\",status=\"error\"}[$__rate_interval]))",
+          "legendFormat": "失败",
+          "format": "time_series",
+          "instant": false,
+          "range": true,
+          "interval": "10s"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps",
+          "decimals": 2,
+          "noValue": "—",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 7,
+            "showPoints": "never",
+            "spanNulls": false,
+            "axisPlacement": "auto"
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "开始"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "blue"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "成功"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "green"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "失败"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "red"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "调用速率 · 按生成模式",
+      "description": "按开始事件统计。历史数据缺少模式标签时显示为「历史未标注」。",
+      "gridPos": {
+        "x": 12,
+        "y": 4,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${prometheus}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${prometheus}"
+          },
+          "editorMode": "code",
+          "expr": "sum by (generation_type) (label_replace(rate(ai_model_requests_total{job=~\"${job:regex}\",generation_type=~\"${generation_type:regex}\",model_name=~\"${model_name:regex}\",app_id=~\"${app_id:regex}\",user_id=~\"${user_id:regex}\",status=\"started\"}[$__rate_interval]),\"generation_type\",\"历史未标注\",\"generation_type\",\"^$\"))",
+          "legendFormat": "{{generation_type}}",
+          "format": "time_series",
+          "instant": false,
+          "range": true,
+          "interval": "10s"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps",
+          "decimals": 2,
+          "noValue": "—",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 7,
+            "showPoints": "never",
+            "spanNulls": false,
+            "axisPlacement": "auto"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "平均响应耗时 · 按模型",
+      "description": "按模型用耗时增量除以已计时次数增量，单位为秒。",
+      "gridPos": {
+        "x": 0,
+        "y": 12,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${prometheus}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${prometheus}"
+          },
+          "editorMode": "code",
+          "expr": "sum by (model_name) (rate(ai_model_response_duration_seconds_sum{job=~\"${job:regex}\",generation_type=~\"${generation_type:regex}\",model_name=~\"${model_name:regex}\",app_id=~\"${app_id:regex}\",user_id=~\"${user_id:regex}\"}[$__rate_interval])) / (sum by (model_name) (rate(ai_model_response_duration_seconds_count{job=~\"${job:regex}\",generation_type=~\"${generation_type:regex}\",model_name=~\"${model_name:regex}\",app_id=~\"${app_id:regex}\",user_id=~\"${user_id:regex}\"}[$__rate_interval])) > 0)",
+          "legendFormat": "{{model_name}}",
+          "format": "time_series",
+          "instant": false,
+          "range": true,
+          "interval": "10s"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "decimals": 2,
+          "noValue": "—",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 7,
+            "showPoints": "never",
+            "spanNulls": false,
+            "axisPlacement": "auto"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 10,
+      "type": "timeseries",
+      "title": "Token 消耗速率",
+      "description": "分别展示输入和输出 Token，每秒消耗量。",
+      "gridPos": {
+        "x": 12,
+        "y": 12,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${prometheus}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${prometheus}"
+          },
+          "editorMode": "code",
+          "expr": "sum by (token_type) (rate(ai_model_tokens_total{job=~\"${job:regex}\",generation_type=~\"${generation_type:regex}\",model_name=~\"${model_name:regex}\",app_id=~\"${app_id:regex}\",user_id=~\"${user_id:regex}\",token_type=~\"input|output\"}[$__rate_interval]))",
+          "legendFormat": "{{token_type}}",
+          "format": "time_series",
+          "instant": false,
+          "range": true,
+          "interval": "10s"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "suffix: Token/s",
+          "decimals": 1,
+          "noValue": "—",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 7,
+            "showPoints": "never",
+            "spanNulls": false,
+            "axisPlacement": "auto"
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "input"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "输入"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "output"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "输出"
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 11,
+      "type": "bargauge",
+      "title": "模型调用量 · 按模型",
+      "description": "按所选时间范围内的 started 事件统计，展示前 8 个模型。",
+      "gridPos": {
+        "x": 0,
+        "y": 20,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${prometheus}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${prometheus}"
+          },
+          "editorMode": "code",
+          "expr": "topk(8, (sum by (model_name) (increase(ai_model_requests_total{job=~\"${job:regex}\",generation_type=~\"${generation_type:regex}\",model_name=~\"${model_name:regex}\",app_id=~\"${app_id:regex}\",user_id=~\"${user_id:regex}\",status=\"started\"}[$__range])) > 0))",
+          "legendFormat": "{{model_name}}",
+          "format": "time_series",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "decimals": 0,
+          "noValue": "—",
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "orientation": "horizontal",
+        "displayMode": "gradient",
+        "showUnfilled": false,
+        "namePlacement": "top",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "sizing": "manual",
+        "minVizHeight": 34,
+        "maxVizHeight": 42,
+        "text": {
+          "titleSize": 14,
+          "valueSize": 14
+        }
+      }
+    },
+    {
+      "id": 12,
+      "type": "bargauge",
+      "title": "错误次数 · 按类型",
+      "description": "展示所选时间范围内发生次数最多的 8 类错误。旧版无 error_type 的数据汇总为「历史错误」。",
+      "gridPos": {
+        "x": 12,
+        "y": 20,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${prometheus}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${prometheus}"
+          },
+          "editorMode": "code",
+          "expr": "topk(8, (sum by (error_type) (label_replace(increase(ai_model_errors_total{job=~\"${job:regex}\",generation_type=~\"${generation_type:regex}\",model_name=~\"${model_name:regex}\",app_id=~\"${app_id:regex}\",user_id=~\"${user_id:regex}\"}[$__range]),\"error_type\",\"历史错误\",\"error_type\",\"^$\")) > 0))",
+          "legendFormat": "{{error_type}}",
+          "format": "time_series",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "decimals": 0,
+          "noValue": "—",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "red"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "orientation": "horizontal",
+        "displayMode": "gradient",
+        "showUnfilled": false,
+        "namePlacement": "top",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "sizing": "manual",
+        "minVizHeight": 34,
+        "maxVizHeight": 42,
+        "text": {
+          "titleSize": 14,
+          "valueSize": 14
+        }
+      }
+    },
+    {
+      "id": 13,
+      "type": "table",
+      "title": "应用调用明细 · 前 20",
+      "description": "按应用、用户、模型和生成模式统计所选时间范围内的开始次数。",
+      "gridPos": {
+        "x": 0,
+        "y": 28,
+        "w": 24,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${prometheus}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${prometheus}"
+          },
+          "editorMode": "code",
+          "expr": "topk(20, (sum by (app_id, user_id, model_name, generation_type) (label_replace(increase(ai_model_requests_total{job=~\"${job:regex}\",generation_type=~\"${generation_type:regex}\",model_name=~\"${model_name:regex}\",app_id=~\"${app_id:regex}\",user_id=~\"${user_id:regex}\",status=\"started\"}[$__range]),\"generation_type\",\"历史未标注\",\"generation_type\",\"^$\")) > 0))",
+          "legendFormat": "__auto",
+          "format": "table",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true
+            },
+            "indexByName": {
+              "app_id": 0,
+              "user_id": 1,
+              "model_name": 2,
+              "generation_type": 3,
+              "Value": 4
+            },
+            "renameByName": {
+              "app_id": "应用 ID",
+              "user_id": "用户 ID",
+              "model_name": "模型",
+              "generation_type": "生成模式",
+              "Value": "调用次数"
+            }
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "cellOptions": {
+              "type": "auto"
+            }
+          },
+          "noValue": "—"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "调用次数"
+            },
+            "properties": [
+              {
+                "id": "decimals",
+                "value": 0
+              },
+              {
+                "id": "unit",
+                "value": "short"
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "sortBy": [
+          {
+            "displayName": "调用次数",
+            "desc": true
+          }
+        ]
+      }
+    }
+  ]
+}
