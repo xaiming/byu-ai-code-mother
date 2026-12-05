@@ -112,3 +112,13 @@ test('正文中的行内反引号和 HTML 文本不被当作代码围栏', () =>
   const text = '请使用 `index.html`，示例：<script>alert("仅显示文本")</script>\n'
   assert.deepEqual(parseMessageContent(text), [{ type: 'text', content: text }])
 })
+
+test('Vue 退出工具只出现在工具列表，保留执行结束提示', () => {
+  const reply = summarizeMessageContent(
+    '[选择工具] 退出工具调用\n\n[工具调用] 退出工具调用\n[执行结束]\n\n修改已完成。',
+    'vue_project',
+  )
+  assert.deepEqual(reply.tools, ['退出工具调用'])
+  assert.deepEqual(reply.files, [])
+  assert.match(reply.text, /\[执行结束\][\s\S]*修改已完成。/)
+})

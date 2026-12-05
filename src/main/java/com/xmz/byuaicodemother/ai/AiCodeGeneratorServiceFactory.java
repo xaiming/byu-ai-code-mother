@@ -2,6 +2,7 @@ package com.xmz.byuaicodemother.ai;
 
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
+import com.xmz.byuaicodemother.ai.guardrail.PromptSafetyInputGuardrail;
 import com.xmz.byuaicodemother.ai.tools.ToolManager;
 import com.xmz.byuaicodemother.exception.BusinessException;
 import com.xmz.byuaicodemother.exception.ErrorCode;
@@ -104,12 +105,19 @@ public class AiCodeGeneratorServiceFactory {
                     .hallucinatedToolNameStrategy(toolExecutionRequest -> ToolExecutionResultMessage.from(
                             toolExecutionRequest, "Error: there is no tool called " + toolExecutionRequest.name()
                     ))
+                    // exit 提示模型收尾。工具循环仍有独立的轮次上限。
+                    .maxToolCallingRoundTrips(20)
+                    .inputGuardrails(new PromptSafetyInputGuardrail())
+                    // 输出护轨会等待完整回复，暂时保留实时流式输出。
+                    // .outputGuardrails(new com.xmz.byuaicodemother.ai.guardrail.RetryOutputGuardrail())
                     .build();
             // HTML 和多文件生成使用默认模型
             case HTML, MULTI_FILE -> AiServices.builder(AiCodeGeneratorService.class)
                     .chatModel(chatModel)
                     .streamingChatModel(streamingModels.getObject())
                     .chatMemory(chatMemory)
+                    .inputGuardrails(new PromptSafetyInputGuardrail())
+                    // .outputGuardrails(new com.xmz.byuaicodemother.ai.guardrail.RetryOutputGuardrail())
                     .build();
             default -> throw new BusinessException(ErrorCode.SYSTEM_ERROR,
                     "不支持的代码生成类型: " + codeGenType.getValue());

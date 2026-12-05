@@ -4,6 +4,7 @@ import cn.hutool.core.util.IdUtil;
 import cn.hutool.json.JSONObject;
 import cn.hutool.json.JSONUtil;
 import com.xmz.byuaicodemother.ai.AiCodeGeneratorServiceFactory;
+import com.xmz.byuaicodemother.ai.tools.ExitTool;
 import com.xmz.byuaicodemother.ai.tools.FileDeleteTool;
 import com.xmz.byuaicodemother.ai.tools.FileDirReadTool;
 import com.xmz.byuaicodemother.ai.tools.FileModifyTool;
@@ -88,8 +89,10 @@ class VueProjectEditingTests {
                 toolCall("modifyFile", filePath("src/App.vue").set("oldContent", "<template>\n  <h1>原始标题</h1>")
                         .set("newContent", "<template>\n  <h1>更新标题</h1>")),
                 toolCall("deleteFile", filePath("src/Unused.vue")),
-                toolCall("writeFile", filePath("src/notes.txt").set("content", "更新记录")));
-        List<String> expectedToolResults = List.of("src/App.vue", source, "文件修改成功", "文件删除成功", "文件写入成功");
+                toolCall("writeFile", filePath("src/notes.txt").set("content", "更新记录")),
+                toolCall("exit", JSONUtil.createObj()));
+        List<String> expectedToolResults = List.of("src/App.vue", source, "文件修改成功", "文件删除成功", "文件写入成功",
+                "不要继续调用工具，可以输出最终结果了");
         AtomicInteger step = new AtomicInteger();
         StreamingHandle handle = mock(StreamingHandle.class);
         StreamingChatModel model = new StreamingChatModel() {
@@ -99,7 +102,7 @@ class VueProjectEditingTests {
                 if (index == 0) {
                     Set<String> names = request.toolSpecifications().stream().map(ToolSpecification::name)
                             .collect(Collectors.toSet());
-                    assertEquals(Set.of("readDir", "readFile", "modifyFile", "deleteFile", "writeFile"), names);
+                    assertEquals(Set.of("readDir", "readFile", "modifyFile", "deleteFile", "writeFile", "exit"), names);
                     assertEquals(prompt, assertInstanceOf(UserMessage.class, request.messages().getLast()).singleText());
                 } else {
                     var result = assertInstanceOf(ToolExecutionResultMessage.class, request.messages().getLast());
@@ -118,7 +121,7 @@ class VueProjectEditingTests {
             }
         };
 
-        ToolManager tools = new ToolManager(List.of(directory, reader, modifier, writer, deleter));
+        ToolManager tools = new ToolManager(List.of(directory, reader, modifier, writer, deleter, new ExitTool()));
         AiCodeGeneratorServiceFactory factory = new AiCodeGeneratorServiceFactory();
         ReflectionTestUtils.setField(factory, "toolManager", tools);
         var modelBeans = new StaticListableBeanFactory();
@@ -153,6 +156,9 @@ class VueProjectEditingTests {
         assertTrue(stream.contains("替换后\n```vue\n<template>\n  <h1>更新标题</h1>"));
         assertTrue(stream.contains("[工具调用] 删除文件 src/Unused.vue"));
         assertTrue(stream.contains("[工具调用] 写入文件 src/notes.txt"));
+        assertTrue(stream.contains("[工具调用] 退出工具调用\n[执行结束]"));
+        assertTrue(stream.indexOf("[执行结束]") < stream.indexOf("修改已完成"));
+        assertTrue(stream.indexOf("修改已完成") < stream.indexOf("正在构建 Vue 预览"));
         assertTrue(stream.contains("正在构建 Vue 预览"));
         assertTrue(history.toString().contains("替换后"));
         assertFalse(history.toString().contains("<footer>保留</footer>"));

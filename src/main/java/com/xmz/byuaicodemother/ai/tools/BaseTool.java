@@ -30,8 +30,8 @@ public abstract class BaseTool {
     }
 
     public final String formatResult(JSONObject arguments, String result, boolean failed) {
-        String path = StrUtil.blankToDefault(arguments.getStr(pathArgument), "项目根目录");
-        String heading = "[工具调用] " + displayName + " " + path.replaceAll("\\p{Cntrl}", " ");
+        String path = pathArgument == null ? "" : StrUtil.blankToDefault(arguments.getStr(pathArgument), "项目根目录");
+        String heading = "[工具调用] " + displayName + (path.isEmpty() ? "" : " " + path.replaceAll("\\p{Cntrl}", " "));
         if (StrUtil.isBlank(result)) {
             return heading + "\n" + FAILURE_PREFIX + "未返回结果";
         }

@@ -11,6 +11,7 @@ import com.mybatisflex.core.paginate.Page;
 import com.mybatisflex.core.query.QueryWrapper;
 import com.mybatisflex.spring.service.impl.ServiceImpl;
 import com.xmz.byuaicodemother.ai.AiCodeGenTypeRoutingServiceFactory;
+import com.xmz.byuaicodemother.ai.guardrail.PromptSafetyInputGuardrail;
 import com.xmz.byuaicodemother.cache.FeaturedAppPageCache;
 import com.xmz.byuaicodemother.config.AppDeploymentProperties;
 import com.xmz.byuaicodemother.constant.AppConstant;
@@ -109,7 +110,7 @@ public class AppServiceImpl extends ServiceImpl<AppMapper, App> implements AppSe
         ThrowUtils.throwIf(appAddRequest == null, ErrorCode.PARAMS_ERROR);
         validLoginUser(loginUser);
         String initPrompt = appAddRequest.getInitPrompt();
-        ThrowUtils.throwIf(StrUtil.isBlank(initPrompt), ErrorCode.PARAMS_ERROR, "初始化提示词不能为空");
+        PromptSafetyInputGuardrail.requireSafe(initPrompt);
 
         // 保存应用资料和初始提示词，进入对话页后再发起首轮生成。
         App app = new App();
@@ -149,7 +150,7 @@ public class AppServiceImpl extends ServiceImpl<AppMapper, App> implements AppSe
             ThrowUtils.throwIf(initial && chatHistoryService.hasMessages(id),
                     ErrorCode.OPERATION_ERROR, "应用已有对话历史，请发送新消息");
             String prompt = initial ? app.getInitPrompt() : message;
-            ThrowUtils.throwIf(StrUtil.isBlank(prompt), ErrorCode.PARAMS_ERROR, "提示词不能为空");
+            PromptSafetyInputGuardrail.requireSafe(prompt);
 
             // 5. 调用模型前先写入用户消息，回填记忆时会跳过这条当前消息。
             ThrowUtils.throwIf(!chatHistoryService.addChatMessage(id, prompt, ChatHistoryMessageTypeEnum.USER.getValue(), userId),

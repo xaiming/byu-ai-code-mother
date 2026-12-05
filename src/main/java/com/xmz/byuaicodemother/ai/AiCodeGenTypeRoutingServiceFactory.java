@@ -1,5 +1,6 @@
 package com.xmz.byuaicodemother.ai;
 
+import com.xmz.byuaicodemother.ai.guardrail.PromptSafetyInputGuardrail;
 import dev.langchain4j.model.chat.ChatModel;
 import dev.langchain4j.service.AiServices;
 import org.springframework.beans.factory.ObjectProvider;
@@ -27,6 +28,7 @@ public class AiCodeGenTypeRoutingServiceFactory {
     public AiCodeGenTypeRoutingService createAiCodeGenTypeRoutingService() {
         return AiServices.builder(AiCodeGenTypeRoutingService.class)
                 .chatModel(routingModels.getObject())
+                .inputGuardrails(new PromptSafetyInputGuardrail())
                 .build();
     }
 

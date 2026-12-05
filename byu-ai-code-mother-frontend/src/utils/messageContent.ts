@@ -75,6 +75,7 @@ const rawHtmlStart = /^\s*(?:<!doctype\s+html\b|<!--|<[a-z][a-z0-9:_-]*(?=[\s/>]
 const toolActions = {
   读取目录: null,
   读取文件: null,
+  退出工具调用: null,
   写入文件: 'write',
   修改文件: 'modify',
   删除文件: 'delete',
