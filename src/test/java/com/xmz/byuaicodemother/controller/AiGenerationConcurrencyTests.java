@@ -22,6 +22,9 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.redisson.api.RRateLimiter;
+import org.redisson.api.RateType;
+import org.redisson.api.RedissonClient;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
@@ -98,6 +101,8 @@ class AiGenerationConcurrencyTests {
     private RedisChatMemoryStore redisChatMemoryStore;
     @MockitoBean
     private VueProjectBuilder vueProjectBuilder;
+    @MockitoBean
+    private RedissonClient redisson;
 
     private final List<Path> htmlOutputs = new ArrayList<>();
 
@@ -109,6 +114,23 @@ class AiGenerationConcurrencyTests {
             registry.add(prefix + ".api-key", () -> "local-concurrency-test");
             registry.add(prefix + ".model-name", () -> "concurrency-test-model");
         }
+    }
+
+    @Test
+    void rejectsAnExhaustedBucketAsAnSseErrorBeforeGeneration() throws Exception {
+        var bucket = mock(RRateLimiter.class);
+        when(redisson.getRateLimiter("byu:rate-limit:ai-generation:5:60:user:1")).thenReturn(bucket);
+        when(userService.getLoginUser(any())).thenReturn(User.builder().id(1L).build());
+        try (HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build()) {
+            var response = client.send(request(10L, 1L, "rate-limited"), HttpResponse.BodyHandlers.ofString());
+            assertEquals(200, response.statusCode());
+            assertTrue(response.body().contains("event:error"), response.body());
+            assertTrue(response.body().contains(String.valueOf(ErrorCode.TOO_MANY_REQUEST.getCode())), response.body());
+            assertFalse(response.body().contains("event:done"));
+        }
+        verify(bucket).trySetRate(RateType.OVERALL, 5, Duration.ofMinutes(1), Duration.ofHours(1));
+        verifyNoInteractions(appMapper);
+        verify(chatHistoryService, never()).addChatMessage(anyLong(), anyString(), anyString(), anyLong());
     }
 
     @AfterAll
@@ -169,6 +191,9 @@ class AiGenerationConcurrencyTests {
     void tenAppsReceiveTheirFirstChunkWhileAllModelStreamsRemainOpen(CodeGenTypeEnum type) throws Exception {
         var batch = new Batch(type);
         MODEL.batch = batch;
+        var bucket = mock(RRateLimiter.class);
+        when(redisson.getRateLimiter(anyString())).thenReturn(bucket);
+        when(bucket.tryAcquire()).thenReturn(true);
         when(userService.getLoginUser(any())).thenAnswer(invocation -> {
             HttpServletRequest request = invocation.getArgument(0);
             return User.builder().id(Long.parseLong(request.getHeader("X-Test-User"))).build();

@@ -32,6 +32,7 @@ import com.xmz.byuaicodemother.model.enums.ChatHistoryMessageTypeEnum;
 import com.xmz.byuaicodemother.model.enums.CodeGenTypeEnum;
 import com.xmz.byuaicodemother.model.vo.AppVO;
 import com.xmz.byuaicodemother.model.vo.UserVO;
+import com.xmz.byuaicodemother.ratelimit.RateLimit;
 import com.xmz.byuaicodemother.service.AppService;
 import com.xmz.byuaicodemother.service.ChatHistoryService;
 import com.xmz.byuaicodemother.service.ScreenshotService;
@@ -125,6 +126,7 @@ public class AppServiceImpl extends ServiceImpl<AppMapper, App> implements AppSe
     }
 
     @Override
+    @RateLimit(key = "ai-generation", permits = 5, intervalSeconds = 60, message = "AI 对话请求过于频繁，请稍后再试")
     public Flux<String> chatToGenCode(Long appId, String message, User loginUser) {
         // 1. 校验登录状态和应用 ID。
         validLoginUser(loginUser);
