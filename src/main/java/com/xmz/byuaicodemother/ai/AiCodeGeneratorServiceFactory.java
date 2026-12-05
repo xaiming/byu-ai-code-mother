@@ -15,6 +15,9 @@ import dev.langchain4j.model.chat.StreamingChatModel;
 import dev.langchain4j.service.AiServices;
 import jakarta.annotation.Resource;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import java.time.Duration;
@@ -23,14 +26,16 @@ import java.time.Duration;
 @Slf4j
 public class AiCodeGeneratorServiceFactory {
 
-    @Resource
+    @Resource(name = "openAiChatModel")
     private ChatModel chatModel;
 
-    @Resource
-    private StreamingChatModel openAiStreamingChatModel;
-    // 原生 reasoning 模型vue
-    @Resource
-    private StreamingChatModel reasoningStreamingChatModel;
+    @Autowired
+    @Qualifier("openAiStreamingChatModel")
+    private ObjectProvider<StreamingChatModel> streamingModels;
+
+    @Autowired
+    @Qualifier("reasoningStreamingChatModel")
+    private ObjectProvider<StreamingChatModel> reasoningModels;
 
     @Resource
     private RedisChatMemoryStore redisChatMemoryStore;
@@ -89,11 +94,11 @@ public class AiCodeGeneratorServiceFactory {
                 .build();
         // 创建服务时从 MySQL 回填历史，当前用户提示词随后由 LangChain4j 加入记忆。
         chatHistoryService.loadChatHistoryToMemory(appId, chatMemory, 20);
-        // 根据代码生成类型选择不同的模型配置
+        // 缓存未命中时获取新的模型实例。同一个应用的后续请求复用已缓存的服务。
         return switch (codeGenType) {
             // Vue 项目生成使用推理模型
             case VUE_PROJECT -> AiServices.builder(AiCodeGeneratorService.class)
-                    .streamingChatModel(reasoningStreamingChatModel)
+                    .streamingChatModel(reasoningModels.getObject())
                     .chatMemoryProvider(memoryId -> chatMemory)
                     .tools(toolManager.getTools().toArray())
                     .hallucinatedToolNameStrategy(toolExecutionRequest -> ToolExecutionResultMessage.from(
@@ -103,7 +108,7 @@ public class AiCodeGeneratorServiceFactory {
             // HTML 和多文件生成使用默认模型
             case HTML, MULTI_FILE -> AiServices.builder(AiCodeGeneratorService.class)
                     .chatModel(chatModel)
-                    .streamingChatModel(openAiStreamingChatModel)
+                    .streamingChatModel(streamingModels.getObject())
                     .chatMemory(chatMemory)
                     .build();
             default -> throw new BusinessException(ErrorCode.SYSTEM_ERROR,

@@ -10,7 +10,8 @@ import com.mybatisflex.core.logicdelete.LogicDeleteManager;
 import com.mybatisflex.core.paginate.Page;
 import com.mybatisflex.core.query.QueryWrapper;
 import com.mybatisflex.spring.service.impl.ServiceImpl;
-import com.xmz.byuaicodemother.ai.AiCodeGenTypeRoutingService;
+import com.xmz.byuaicodemother.ai.AiCodeGenTypeRoutingServiceFactory;
+import com.xmz.byuaicodemother.cache.FeaturedAppPageCache;
 import com.xmz.byuaicodemother.config.AppDeploymentProperties;
 import com.xmz.byuaicodemother.constant.AppConstant;
 import com.xmz.byuaicodemother.constant.UserConstant;
@@ -92,7 +93,10 @@ public class AppServiceImpl extends ServiceImpl<AppMapper, App> implements AppSe
     @Resource
     private ScreenshotService screenshotService;
     @Resource
-    private AiCodeGenTypeRoutingService aiCodeGenTypeRoutingService;
+    private AiCodeGenTypeRoutingServiceFactory aiCodeGenTypeRoutingServiceFactory;
+
+    @Resource
+    private FeaturedAppPageCache featuredAppPageCache;
 
     /**
      * 当前进程内，生成、构建、部署和删除共用应用级互斥。
@@ -111,7 +115,8 @@ public class AppServiceImpl extends ServiceImpl<AppMapper, App> implements AppSe
         app.setInitPrompt(initPrompt);
         app.setAppName(StrUtil.sub(initPrompt.trim(), 0, 12));
         app.setUserId(loginUser.getId());
-        CodeGenTypeEnum codeGenTypeEnum = aiCodeGenTypeRoutingService.routeCodeGenType(initPrompt);
+        CodeGenTypeEnum codeGenTypeEnum = aiCodeGenTypeRoutingServiceFactory.createAiCodeGenTypeRoutingService()
+                .routeCodeGenType(initPrompt);
         app.setCodeGenType(codeGenTypeEnum.getValue());
         app.setPriority(AppConstant.DEFAULT_PRIORITY);
         boolean result = this.save(app);
@@ -234,6 +239,7 @@ public class AppServiceImpl extends ServiceImpl<AppMapper, App> implements AppSe
             updateApp.setDeployKey(deployKey);
             updateApp.setDeployedTime(LocalDateTime.now());
             ThrowUtils.throwIf(!this.updateById(updateApp), ErrorCode.OPERATION_ERROR, "更新应用部署信息失败");
+            featuredAppPageCache.invalidateAfterCommit();
             // 异步生成应用截图并更新封面
             generateAppScreenshotAsync(appId, deployUrl);
             return deployUrl;
@@ -262,6 +268,7 @@ public class AppServiceImpl extends ServiceImpl<AppMapper, App> implements AppSe
                 updateApp.setCover(screenshotUrl);
                 boolean updated = this.updateById(updateApp);
                 ThrowUtils.throwIf(!updated, ErrorCode.OPERATION_ERROR, "更新应用封面字段失败");
+                featuredAppPageCache.invalidateAfterCommit();
             } catch (RuntimeException error) {
                 log.error("生成应用封面失败，appId={}", appId, error);
             }
@@ -298,6 +305,7 @@ public class AppServiceImpl extends ServiceImpl<AppMapper, App> implements AppSe
         app.setEditTime(LocalDateTime.now());
         boolean result = this.updateById(app);
         ThrowUtils.throwIf(!result, ErrorCode.OPERATION_ERROR, "应用更新失败");
+        featuredAppPageCache.invalidateAfterCommit();
         return result;
     }
 
@@ -329,7 +337,7 @@ public class AppServiceImpl extends ServiceImpl<AppMapper, App> implements AppSe
         AppQueryRequest queryRequest = getUserQueryRequest(appQueryRequest);
         // 精选列表沿用分页查询，只取后台标记为精选的应用。
         queryRequest.setPriority(AppConstant.GOOD_APP_PRIORITY);
-        return getAppVOPage(queryRequest);
+        return featuredAppPageCache.getOrLoad(queryRequest, () -> getAppVOPage(queryRequest));
     }
 
     @Override
@@ -353,6 +361,7 @@ public class AppServiceImpl extends ServiceImpl<AppMapper, App> implements AppSe
         app.setEditTime(LocalDateTime.now());
         boolean result = this.updateById(app);
         ThrowUtils.throwIf(!result, ErrorCode.OPERATION_ERROR, "应用更新失败");
+        featuredAppPageCache.invalidateAfterCommit();
         return result;
     }
 
@@ -382,6 +391,7 @@ public class AppServiceImpl extends ServiceImpl<AppMapper, App> implements AppSe
             boolean result = this.removeById(id);
             ThrowUtils.throwIf(!result, ErrorCode.OPERATION_ERROR, "应用删除失败");
             chatHistoryService.deleteByAppId(id);
+            featuredAppPageCache.invalidateAfterCommit();
             return true;
         } finally {
             if (!transactionActive) {

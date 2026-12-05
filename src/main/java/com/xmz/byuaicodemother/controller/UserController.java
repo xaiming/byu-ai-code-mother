@@ -3,6 +3,7 @@ package com.xmz.byuaicodemother.controller;
 import cn.hutool.core.bean.BeanUtil;
 import com.mybatisflex.core.paginate.Page;
 import com.xmz.byuaicodemother.annotation.AuthCheck;
+import com.xmz.byuaicodemother.cache.FeaturedAppPageCache;
 import com.xmz.byuaicodemother.common.BaseResponse;
 import com.xmz.byuaicodemother.common.DeleteRequest;
 import com.xmz.byuaicodemother.common.PageRequest;
@@ -36,6 +37,9 @@ public class UserController {
 
     @Resource
     private UserService userService;
+
+    @Resource
+    private FeaturedAppPageCache featuredAppPageCache;
 /**
  * 用户注册
  */
@@ -111,6 +115,7 @@ public class UserController {
         ThrowUtils.throwIf(deleteRequest == null || deleteRequest.getId() <= 0, ErrorCode.PARAMS_ERROR);
         boolean result = userService.removeById(deleteRequest.getId());
         ThrowUtils.throwIf(!result, ErrorCode.SYSTEM_ERROR, "用户删除失败");
+        featuredAppPageCache.invalidateAfterCommit();
         return ResultUtils.success(result);
 
     }
@@ -123,6 +128,7 @@ public class UserController {
         BeanUtil.copyProperties(userUpdateRequest, user);
         boolean result = userService.updateById(user);
         ThrowUtils.throwIf(!result, ErrorCode.SYSTEM_ERROR, "用户更新失败");
+        featuredAppPageCache.invalidateAfterCommit();
         return ResultUtils.success(result);
 
     }

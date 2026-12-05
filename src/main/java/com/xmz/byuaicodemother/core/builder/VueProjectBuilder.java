@@ -1,6 +1,7 @@
 package com.xmz.byuaicodemother.core.builder;
 
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 import reactor.core.publisher.Mono;
 import reactor.core.scheduler.Schedulers;
@@ -27,7 +28,11 @@ import java.util.concurrent.TimeUnit;
 public class VueProjectBuilder {
 
     private static final String NODE_IMAGE = "node:22-bookworm-slim";
+    private static final String NPM_CACHE_VOLUME = "byu-ai-code-mother-vue-npm-cache";
     private static final Set<String> SKIP_PROJECT_FILES = Set.of("dist", "node_modules", ".git", ".npmrc");
+
+    @Value("${APP_VUE_NPM_REGISTRY:}")
+    private String npmRegistry = "";
 
     public Mono<Boolean> buildProjectAsync(String projectPath) {
         return Mono.fromCallable(() -> buildProject(projectPath)).subscribeOn(Schedulers.boundedElastic());
@@ -46,6 +51,7 @@ public class VueProjectBuilder {
         }
         Path workDirectory = null;
         Path backup = null;
+        String dependenciesVolume = null;
         try {
             if (!project.toRealPath().equals(project)) {
                 return false;
@@ -54,10 +60,16 @@ public class VueProjectBuilder {
             workDirectory = Files.createTempDirectory(project.getParent(), ".vue-build-");
             Path buildDirectory = Files.createDirectory(workDirectory.resolve("project"));
             copyProject(project, buildDirectory);
-            if (!executeCommand(buildDirectory, workDirectory.resolve("npm-install.log"), true, 180,
-                    "install", "--ignore-scripts", "--no-audit", "--no-fund")
-                    || !executeCommand(buildDirectory, workDirectory.resolve("npm-build.log"), false, 90,
+            // 在 Linux 卷中安装依赖，避免 Windows 共享目录的小文件读写放大构建耗时。
+            dependenciesVolume = "byu-vue-deps-" + UUID.randomUUID();
+            if (!executeCommand(buildDirectory, dependenciesVolume, workDirectory.resolve("npm-install.log"), true, 180,
+                    "install", "--prefer-offline", "--ignore-scripts", "--no-audit", "--no-fund")) {
+                log.warn("Vue 工程依赖安装失败，目录为 {}", project);
+                return false;
+            }
+            if (!executeCommand(buildDirectory, dependenciesVolume, workDirectory.resolve("npm-build.log"), false, 90,
                     "run", "build", "--", "--base=./")) {
+                log.warn("Vue 工程编译失败，目录为 {}", project);
                 return false;
             }
 
@@ -95,6 +107,9 @@ public class VueProjectBuilder {
             Thread.currentThread().interrupt();
             return false;
         } finally {
+            if (dependenciesVolume != null) {
+                removeDependencyVolume(dependenciesVolume);
+            }
             if (backup == null && workDirectory != null) {
                 cleanWorkDirectory(workDirectory);
             }
@@ -133,20 +148,29 @@ public class VueProjectBuilder {
         }
     }
 
-    private boolean executeCommand(Path directory, Path logFile, boolean allowNetwork, int timeoutSeconds,
+    private boolean executeCommand(Path directory, String dependenciesVolume, Path logFile, boolean allowNetwork, int timeoutSeconds,
                                    String... npmArguments) throws IOException, InterruptedException {
         String container = "byu-vue-builder-" + UUID.randomUUID();
         List<String> command = new ArrayList<>(List.of("docker", "run", "--rm", "--name", container,
                 "--cap-drop=ALL", "--security-opt=no-new-privileges", "--memory=1g", "--pids-limit=128",
-                "--mount", "type=bind,source=" + directory + ",target=/project", "--workdir", "/project"));
-        if (!allowNetwork) {
+                "--mount", "type=bind,source=" + directory + ",target=/project",
+                "--mount", "type=volume,source=" + dependenciesVolume + ",target=/project/node_modules",
+                "--workdir", "/project"));
+        if (allowNetwork) {
+            // 只复用 npm 的下载缓存，各工程仍在各自的临时目录中安装依赖。
+            command.addAll(List.of("--mount", "type=volume,source=" + NPM_CACHE_VOLUME + ",target=/root/.npm"));
+            if (!npmRegistry.isBlank()) {
+                command.addAll(List.of("--env", "npm_config_registry=" + npmRegistry.trim()));
+            }
+        } else {
             command.addAll(List.of("--network", "none"));
         }
         command.addAll(List.of(NODE_IMAGE, "npm"));
         command.addAll(List.of(npmArguments));
         Process process = new ProcessBuilder(command).redirectErrorStream(true).redirectOutput(logFile.toFile()).start();
         try {
-            if (process.waitFor(timeoutSeconds, TimeUnit.SECONDS) && process.exitValue() == 0) {
+            boolean finished = process.waitFor(timeoutSeconds, TimeUnit.SECONDS);
+            if (finished && process.exitValue() == 0) {
                 return true;
             }
             try (var output = new RandomAccessFile(logFile.toFile(), "r")) {
@@ -154,7 +178,8 @@ public class VueProjectBuilder {
                 byte[] tail = new byte[(int) Math.min(logSize, 4096)];
                 output.seek(logSize - tail.length);
                 output.readFully(tail);
-                log.warn("Vue 构建命令失败或超时，npm {}\n{}", String.join(" ", npmArguments),
+                String reason = finished ? "退出码 " + process.exitValue() : "超时 " + timeoutSeconds + " 秒";
+                log.warn("Vue 构建命令失败，{}，npm {}\n{}", reason, String.join(" ", npmArguments),
                         new String(tail, StandardCharsets.UTF_8));
             }
             return false;
@@ -168,6 +193,24 @@ public class VueProjectBuilder {
                     cleanup.destroyForcibly();
                 }
             }
+        }
+    }
+
+    private void removeDependencyVolume(String name) {
+        try {
+            Process cleanup = new ProcessBuilder("docker", "volume", "rm", name)
+                    .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                    .redirectError(ProcessBuilder.Redirect.DISCARD).start();
+            if (!cleanup.waitFor(5, TimeUnit.SECONDS)) {
+                cleanup.destroyForcibly();
+                log.warn("清理 Vue 依赖卷超时，卷名 {}", name);
+            } else if (cleanup.exitValue() != 0) {
+                log.warn("清理 Vue 依赖卷失败，卷名 {}", name);
+            }
+        } catch (InterruptedException error) {
+            Thread.currentThread().interrupt();
+        } catch (IOException error) {
+            log.warn("无法启动 Vue 依赖卷清理，卷名 {}", name, error);
         }
     }
 

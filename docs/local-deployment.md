@@ -3,6 +3,8 @@
 生成完成后调用部署接口，Service 将生成目录复制到发布目录，Nginx 从发布目录提供网站访问。
 支持 HTML 单文件、HTML/CSS/JavaScript 多文件和 Vue 工程模式。Vue 工程使用 Docker 的 `node:22-bookworm-slim` 镜像安装 npm 依赖并构建，生成和部署时需保持 Docker Desktop 运行。构建在独立临时目录中执行，生成 `dist/index.html` 后才替换预览产物。
 
+Vue 构建复用 Docker 中的 npm 下载缓存，每轮使用独立的 `node_modules` 卷。可以在 `.env` 设置 `APP_VUE_NPM_REGISTRY`，用本机可访问的 npm 源安装缺失依赖。编译仍在禁用网络的容器中完成。
+
 ## 应用封面截图的浏览器
 
 发布成功后，后端异步启动自己的无头 Chrome 截图。默认由 Selenium Manager 解析浏览器与驱动。服务器如果限制运行时下载，可以随部署安装同一发行版本的 Chrome 和 ChromeDriver，在后端环境或项目根目录的 `.env` 中设置 `APP_SCREENSHOT_CHROME_BINARY` 和 `APP_SCREENSHOT_CHROMEDRIVER`，两项均填写可执行文件的绝对路径。后端容器内运行时使用容器内路径，Chrome 以支持浏览器沙盒的非 root 用户运行。

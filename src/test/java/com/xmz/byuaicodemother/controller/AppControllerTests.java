@@ -8,10 +8,12 @@ import com.mybatisflex.core.mybatis.FlexSqlSessionFactoryBuilder;
 import com.xmz.byuaicodemother.ai.AiCodeGeneratorService;
 import com.xmz.byuaicodemother.ai.AiCodeGeneratorServiceFactory;
 import com.xmz.byuaicodemother.ai.AiCodeGenTypeRoutingService;
+import com.xmz.byuaicodemother.ai.AiCodeGenTypeRoutingServiceFactory;
 import com.xmz.byuaicodemother.ai.model.message.AiResponseMessage;
 import com.xmz.byuaicodemother.ai.tools.FileWriteTool;
 import com.xmz.byuaicodemother.ai.tools.ToolManager;
 import com.xmz.byuaicodemother.aop.AuthInterceptor;
+import com.xmz.byuaicodemother.cache.FeaturedAppPageCache;
 import com.xmz.byuaicodemother.constant.AppConstant;
 import com.xmz.byuaicodemother.constant.UserConstant;
 import com.xmz.byuaicodemother.config.AppDeploymentProperties;
@@ -92,6 +94,7 @@ import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.anyCollection;
@@ -167,6 +170,8 @@ class AppControllerTests {
         deploymentProperties.setPublishRoot(deploymentTemp.resolve("published"));
         aiCodeGeneratorFacade = mock(AiCodeGeneratorFacade.class);
         aiCodeGenTypeRoutingService = mock(AiCodeGenTypeRoutingService.class);
+        var routingServiceFactory = mock(AiCodeGenTypeRoutingServiceFactory.class);
+        when(routingServiceFactory.createAiCodeGenTypeRoutingService()).thenReturn(aiCodeGenTypeRoutingService);
         var sessionTemplate = new SqlSessionTemplate(sqlSessionFactory);
         var appMapper = sessionTemplate.getMapper(AppMapper.class);
         chatHistoryService = spy(new ChatHistoryServiceImpl());
@@ -175,7 +180,13 @@ class AppControllerTests {
         ReflectionTestUtils.setField(appService, "mapper", appMapper);
         ReflectionTestUtils.setField(appService, "userService", userService);
         ReflectionTestUtils.setField(appService, "aiCodeGeneratorFacade", aiCodeGeneratorFacade);
-        ReflectionTestUtils.setField(appService, "aiCodeGenTypeRoutingService", aiCodeGenTypeRoutingService);
+        ReflectionTestUtils.setField(appService, "aiCodeGenTypeRoutingServiceFactory", routingServiceFactory);
+        var featuredAppPageCache = mock(FeaturedAppPageCache.class);
+        when(featuredAppPageCache.getOrLoad(any(), any())).thenAnswer(invocation -> {
+            Supplier<?> load = invocation.getArgument(1);
+            return load.get();
+        });
+        ReflectionTestUtils.setField(appService, "featuredAppPageCache", featuredAppPageCache);
         vueProjectBuilder = mock(VueProjectBuilder.class);
         JsonMessageStreamHandler jsonMessageStreamHandler = new JsonMessageStreamHandler();
         ReflectionTestUtils.setField(jsonMessageStreamHandler, "vueProjectBuilder", vueProjectBuilder);

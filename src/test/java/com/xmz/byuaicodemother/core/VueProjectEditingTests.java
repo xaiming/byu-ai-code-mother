@@ -34,6 +34,7 @@ import dev.langchain4j.model.chat.response.StreamingHandle;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
+import org.springframework.beans.factory.support.StaticListableBeanFactory;
 import org.springframework.test.util.ReflectionTestUtils;
 import reactor.core.publisher.Mono;
 
@@ -120,7 +121,9 @@ class VueProjectEditingTests {
         ToolManager tools = new ToolManager(List.of(directory, reader, modifier, writer, deleter));
         AiCodeGeneratorServiceFactory factory = new AiCodeGeneratorServiceFactory();
         ReflectionTestUtils.setField(factory, "toolManager", tools);
-        ReflectionTestUtils.setField(factory, "reasoningStreamingChatModel", model);
+        var modelBeans = new StaticListableBeanFactory();
+        modelBeans.addBean("reasoningStreamingChatModel", model);
+        ReflectionTestUtils.setField(factory, "reasoningModels", modelBeans.getBeanProvider(StreamingChatModel.class));
         ReflectionTestUtils.setField(factory, "redisChatMemoryStore", mockMemoryStore());
         ReflectionTestUtils.setField(factory, "chatHistoryService", mock(ChatHistoryService.class));
         AiCodeGeneratorFacade facade = new AiCodeGeneratorFacade();
