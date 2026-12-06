@@ -24,6 +24,12 @@ const router = createRouter({
       component: UserRegisterPage,
     },
     {
+      path: '/user/profile',
+      name: '个人资料',
+      component: () => import('@/pages/user/UserProfilePage.vue'),
+      meta: { access: ACCESS_ENUM.USER },
+    },
+    {
       path: '/admin/userManage',
       name: '用户管理',
       component: UserManagePage,

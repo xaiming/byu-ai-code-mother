@@ -17,11 +17,14 @@ import com.xmz.byuaicodemother.model.vo.LoginUserVO;
 import com.xmz.byuaicodemother.model.vo.UserVO;
 import jakarta.annotation.Resource;
 import jakarta.servlet.http.HttpServletRequest;
+import org.springframework.http.MediaType;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import com.xmz.byuaicodemother.service.UserService;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.multipart.MultipartFile;
 
 import java.util.List;
 
@@ -68,6 +71,16 @@ public class UserController {
         ThrowUtils.throwIf(request == null, ErrorCode.PARAMS_ERROR);
         User loginUser = userService.getLoginUser(request);
         return ResultUtils.success(userService.getUserLoginVO(loginUser));
+    }
+
+    @PostMapping(value = "/profile", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public BaseResponse<LoginUserVO> updateMyProfile(@RequestParam(required = false) String userName,
+                                                      @RequestParam(required = false) String userProfile,
+                                                      @RequestParam(required = false) MultipartFile avatar,
+                                                      HttpServletRequest request) {
+        LoginUserVO updated = userService.updateMyProfile(userName, userProfile, avatar, request);
+        featuredAppPageCache.invalidateAfterCommit();
+        return ResultUtils.success(updated);
     }
     /**
      * 用户注销

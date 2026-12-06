@@ -10,6 +10,7 @@ import com.xmz.byuaicodemother.model.entity.User;
 import com.xmz.byuaicodemother.model.vo.LoginUserVO;
 import com.xmz.byuaicodemother.model.vo.UserVO;
 import jakarta.servlet.http.HttpServletRequest;
+import org.springframework.web.multipart.MultipartFile;
 
 import java.util.List;
 
@@ -40,6 +41,8 @@ public interface UserService extends IService<User> {
      * 获取当前登录用户
      */
     User getLoginUser(HttpServletRequest request);
+
+    LoginUserVO updateMyProfile(String userName, String userProfile, MultipartFile avatar, HttpServletRequest request);
     /**
      * 用户注销
      */

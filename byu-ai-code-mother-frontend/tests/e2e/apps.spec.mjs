@@ -10,6 +10,12 @@ const vueBuildError = 'Vue 项目构建失败，请查看后端日志'
 const sourceZip = Buffer.from('504b0506000000000000000000000000000000000000', 'hex')
 const adminHistoryPath = '/chatHistory/admin/list/page'
 const user = { id: '1000000000000000001', userName: '创作者', userRole: 'user' }
+const profilePath = '/user/profile'
+const avatarUrl = 'https://assets.example.com/avatars/42/new.png'
+const avatarPng = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aR5sAAAAASUVORK5CYII=',
+  'base64',
+)
 const app = {
   id: APP_ID,
   userId: user.id,
@@ -42,6 +48,7 @@ async function mockApi(page, options = {}) {
   const state = {
     requests: [],
     role: options.role || 'user',
+    profile: { ...user, userAccount: 'member', userRole: options.role || 'user' },
     app: { ...app, ...options.app },
     myCount: options.myCount || 1,
     preview: options.preview ?? true,
@@ -82,6 +89,12 @@ async function mockApi(page, options = {}) {
       await route.fulfill({ status: 204, headers })
       return
     }
+    if (path === profilePath) {
+      state.requests.push({ path, body: request.postDataBuffer()?.toString('utf8'), url })
+      state.profile = { ...state.profile, userName: '新昵称', userProfile: '新的自我介绍', userAvatar: avatarUrl }
+      await route.fulfill({ headers, json: { code: 0, data: state.profile } })
+      return
+    }
     const body = request.postDataJSON() || {}
     state.requests.push({ path, body, url })
     let data
@@ -90,7 +103,7 @@ async function mockApi(page, options = {}) {
         await route.fulfill({ headers, json: { code: 40100, message: '请先登录' } })
         return
       }
-      data = { ...user, userRole: state.role }
+      data = { ...state.profile, userRole: state.role }
     } else if (path === '/app/add') data = APP_ID
     else if (path === '/app/get/vo' || path === '/app/admin/get') data = state.app
     else if (path === '/app/deploy') {
@@ -270,6 +283,45 @@ async function mockStream(page, mode = 'success', firstChunk = '正在创建你�
     { mode, firstChunk, vueBuildError },
   )
 }
+
+test('个人资料支持上传头像并立即更新导航栏', async ({ page }) => {
+  const state = await mockApi(page)
+  await page.route(avatarUrl, (route) => route.fulfill({ contentType: 'image/png', body: avatarPng }))
+  await page.goto('/')
+  const menu = page.getByRole('button', { name: '用户菜单' })
+  await menu.click()
+  await page.getByRole('link', { name: '个人资料' }).click()
+  await expect(page).toHaveURL(/\/user\/profile$/)
+  await expect(page.getByLabel('账号')).toHaveValue('member')
+  await expect(page.getByLabel('账号')).not.toBeEditable()
+
+  const avatar = page.getByLabel('头像图片')
+  await avatar.setInputFiles({ name: 'image.svg', mimeType: 'image/svg+xml', buffer: Buffer.from('<svg/>') })
+  await expect(page.getByText('请选择 JPG 或 PNG 图片')).toBeVisible()
+  expect(state.requests.filter(({ path }) => path === profilePath)).toHaveLength(0)
+  await avatar.setInputFiles({ name: 'avatar.png', mimeType: 'image/png', buffer: avatarPng })
+  await expect(page.locator('.avatar-section img')).toHaveAttribute('src', /^blob:/)
+  await page.getByLabel('昵称').fill('新昵称')
+  await page.getByLabel('个人简介').fill('新的自我介绍')
+  await page.getByRole('button', { name: '保存修改' }).click()
+
+  await expect(menu).toContainText('新昵称')
+  await expect(menu.getByRole('img', { name: '新昵称的头像' })).toHaveAttribute('src', avatarUrl)
+  const [update] = state.requests.filter(({ path }) => path === profilePath)
+  expect(update.body).toContain('name="avatar"; filename="avatar.png"')
+  expect(update.body).toContain('name="userName"')
+  expect(update.body).toContain('name="userProfile"')
+  expect(update.body).not.toContain('name="id"')
+  await page.reload()
+  await expect(page.getByLabel('昵称')).toHaveValue('新昵称')
+  await expect(page.getByLabel('个人简介')).toHaveValue('新的自我介绍')
+})
+
+test('游客访问个人资料时跳转登录', async ({ page }) => {
+  await mockApi(page, { role: 'guest' })
+  await page.goto('/user/profile')
+  await expect(page).toHaveURL(/\/user\/login\?redirect=\/user\/profile/)
+})
 
 test('游客可以浏览首页，创建时跳转登录并保留提示词', async ({ page }) => {
   const state = await mockApi(page, { role: 'guest' })

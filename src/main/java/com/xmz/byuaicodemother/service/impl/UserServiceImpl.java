@@ -5,9 +5,11 @@ import cn.hutool.core.collection.CollUtil;
 import cn.hutool.core.util.StrUtil;
 import com.mybatisflex.core.query.QueryWrapper;
 import com.mybatisflex.spring.service.impl.ServiceImpl;
+import com.qcloud.cos.exception.CosClientException;
 import com.xmz.byuaicodemother.constant.UserConstant;
 import com.xmz.byuaicodemother.exception.BusinessException;
 import com.xmz.byuaicodemother.exception.ErrorCode;
+import com.xmz.byuaicodemother.manager.CosManager;
 import com.xmz.byuaicodemother.model.dto.user.UserAddRequest;
 import com.xmz.byuaicodemother.model.dto.user.UserLoginRequest;
 import com.xmz.byuaicodemother.model.dto.user.UserQueryRequest;
@@ -19,13 +21,17 @@ import com.xmz.byuaicodemother.model.enums.UserRoleEnum;
 import com.xmz.byuaicodemother.model.vo.LoginUserVO;
 import com.xmz.byuaicodemother.model.vo.UserVO;
 import com.xmz.byuaicodemother.service.UserService;
+import com.xmz.byuaicodemother.utils.AvatarImage;
+import jakarta.annotation.Resource;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.util.DigestUtils;
+import org.springframework.web.multipart.MultipartFile;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.UUID;
 import java.util.stream.Collectors;
 
 import static com.xmz.byuaicodemother.exception.ErrorCode.PARAMS_ERROR;
@@ -39,6 +45,9 @@ import static com.xmz.byuaicodemother.exception.ErrorCode.PARAMS_ERROR;
 @Service
 @Slf4j
 public class UserServiceImpl extends ServiceImpl<UserMapper, User>  implements UserService{
+
+    @Resource
+    private CosManager cosManager;
     /**
      * 用户注册
      * @param userRegisterRequest
@@ -163,6 +172,61 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User>  implements U
         return latestUser;
 
     }
+
+    @Override
+    public LoginUserVO updateMyProfile(String userName, String userProfile, MultipartFile avatar,
+                                      HttpServletRequest request) {
+        User currentUser = getLoginUser(request);
+        if (userName == null && userProfile == null && avatar == null) {
+            throw new BusinessException(PARAMS_ERROR, "请填写要修改的资料");
+        }
+        if (userName != null) {
+            userName = userName.strip();
+            if (userName.isBlank() || userName.length() > 256) {
+                throw new BusinessException(PARAMS_ERROR, "昵称须为 1 至 256 个字符");
+            }
+        }
+        if (userProfile != null) {
+            userProfile = userProfile.strip();
+            if (userProfile.length() > 512) {
+                throw new BusinessException(PARAMS_ERROR, "简介最多 512 个字符");
+            }
+        }
+        User update = new User();
+        update.setId(currentUser.getId());
+        update.setUserName(userName);
+        update.setUserProfile(userProfile);
+
+        String avatarKey = null;
+        if (avatar != null) {
+            AvatarImage image = AvatarImage.read(avatar);
+            // 每次使用独立的对象键，浏览器刷新时不会命中旧头像缓存。
+            avatarKey = "avatars/" + currentUser.getId() + '/' + UUID.randomUUID() + '.' + image.extension();
+            try {
+                String url = cosManager.uploadImage(avatarKey, image.bytes(), image.contentType());
+                if (StrUtil.isBlank(url)) {
+                    throw new BusinessException(ErrorCode.OPERATION_ERROR, "头像上传失败，请稍后重试");
+                }
+                update.setUserAvatar(url);
+            } catch (CosClientException error) {
+                log.warn("头像上传 COS 失败，userId={}", currentUser.getId(), error);
+                throw new BusinessException(ErrorCode.OPERATION_ERROR, "头像上传失败，请稍后重试");
+            }
+        }
+        if (!updateById(update)) {
+            if (avatarKey != null) {
+                try {
+                    cosManager.deleteObject(avatarKey);
+                } catch (CosClientException error) {
+                    log.warn("清理未使用的头像失败，key={}", avatarKey, error);
+                }
+            }
+            throw new BusinessException(ErrorCode.OPERATION_ERROR, "保存个人资料失败，请稍后重试");
+        }
+        // 重新读取数据库并刷新 Session，确保昵称、头像及角色都是最新值。
+        return getUserLoginVO(getLoginUser(request));
+    }
+
     /**
      * 用户退出登录
      * @param request

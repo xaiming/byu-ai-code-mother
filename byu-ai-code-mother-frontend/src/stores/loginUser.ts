@@ -9,6 +9,7 @@ import { errorMessage, unwrap } from '@/utils/error'
 import { PermissionError } from '@/access/permissionError'
 import checkAccess from '@/access/checkAccess'
 import ACCESS_ENUM from '@/access/accessEnum'
+import request from '@/request'
 
 export const useLoginUserStore = defineStore('loginUser', () => {
   const user = ref<API.LoginUserVO | null>(null)
@@ -75,6 +76,18 @@ export const useLoginUserStore = defineStore('loginUser', () => {
     clearLoginUser()
   }
 
+  async function updateProfile(form: FormData) {
+    const currentRevision = revision
+    const { data } = await request.post<API.BaseResponseLoginUserVO>('/user/profile', form)
+    const updatedUser = unwrap(data)
+    if (currentRevision !== revision) return false
+    revision++
+    user.value = updatedUser
+    initialized.value = true
+    loadError.value = ''
+    return true
+  }
+
   return {
     user,
     initialized,
@@ -85,5 +98,6 @@ export const useLoginUserStore = defineStore('loginUser', () => {
     clearLoginUser,
     login,
     logout,
+    updateProfile,
   }
 })

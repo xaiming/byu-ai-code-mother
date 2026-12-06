@@ -65,11 +65,14 @@ const selectedKeys = computed(() => {
           />
           <span class="user-name">{{ store.user.userName || store.user.userAccount }}</span>
         </button>
-        <template #overlay
-          ><a-menu
-            ><a-menu-item key="logout" @click="logout">退出登录</a-menu-item></a-menu
-          ></template
-        >
+        <template #overlay>
+          <a-menu>
+            <a-menu-item key="profile">
+              <RouterLink to="/user/profile">个人资料</RouterLink>
+            </a-menu-item>
+            <a-menu-item key="logout" @click="logout">退出登录</a-menu-item>
+          </a-menu>
+        </template>
       </a-dropdown>
       <RouterLink v-else :to="{ path: '/user/login', query: { redirect: route.fullPath } }"
         ><Button type="primary">登录</Button></RouterLink

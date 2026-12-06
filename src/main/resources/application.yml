@@ -4,6 +4,10 @@ spring:
   mvc:
     async:
       request-timeout: 600000
+  servlet:
+    multipart:
+      max-file-size: 2MB
+      max-request-size: 3MB
   profiles:
     active: local
   application:

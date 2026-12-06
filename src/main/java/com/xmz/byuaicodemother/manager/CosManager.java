@@ -1,6 +1,7 @@
 package com.xmz.byuaicodemother.manager;
 
 import com.qcloud.cos.COSClient;
+import com.qcloud.cos.model.ObjectMetadata;
 import com.qcloud.cos.model.PutObjectRequest;
 import com.qcloud.cos.model.PutObjectResult;
 import com.xmz.byuaicodemother.config.CosClientConfig;
@@ -8,6 +9,7 @@ import jakarta.annotation.Resource;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 
+import java.io.ByteArrayInputStream;
 import java.io.File;
 
 /**
@@ -35,6 +37,24 @@ public class CosManager {
     public PutObjectResult putObject(String key, File file) {
         PutObjectRequest putObjectRequest = new PutObjectRequest(cosClientConfig.getBucket(), key, file);
         return cosClient.putObject(putObjectRequest);
+    }
+
+    public String uploadImage(String key, byte[] image, String contentType) {
+        var metadata = new ObjectMetadata();
+        metadata.setContentLength(image.length);
+        metadata.setContentType(contentType);
+        var request = new PutObjectRequest(cosClientConfig.getBucket(), key,
+                new ByteArrayInputStream(image), metadata);
+        if (cosClient.putObject(request) == null) return null;
+        String host = cosClientConfig.getHost();
+        if (host == null || host.isBlank()) {
+            return cosClient.getObjectUrl(cosClientConfig.getBucket(), key).toExternalForm();
+        }
+        return (host.endsWith("/") ? host : host + "/") + key;
+    }
+
+    public void deleteObject(String key) {
+        cosClient.deleteObject(cosClientConfig.getBucket(), key);
     }
 
     /**
