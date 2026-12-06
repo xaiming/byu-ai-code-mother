@@ -6,7 +6,6 @@ import com.xmz.byuaicodemother.annotation.AuthCheck;
 import com.xmz.byuaicodemother.cache.FeaturedAppPageCache;
 import com.xmz.byuaicodemother.common.BaseResponse;
 import com.xmz.byuaicodemother.common.DeleteRequest;
-import com.xmz.byuaicodemother.common.PageRequest;
 import com.xmz.byuaicodemother.common.ResultUtils;
 import com.xmz.byuaicodemother.constant.UserConstant;
 import com.xmz.byuaicodemother.exception.ErrorCode;

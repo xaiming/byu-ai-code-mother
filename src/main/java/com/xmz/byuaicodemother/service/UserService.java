@@ -2,7 +2,6 @@ package com.xmz.byuaicodemother.service;
 
 import com.mybatisflex.core.query.QueryWrapper;
 import com.mybatisflex.core.service.IService;
-import com.xmz.byuaicodemother.model.dto.user.UserAddRequest;
 import com.xmz.byuaicodemother.model.dto.user.UserLoginRequest;
 import com.xmz.byuaicodemother.model.dto.user.UserQueryRequest;
 import com.xmz.byuaicodemother.model.dto.user.UserRegisterRequest;

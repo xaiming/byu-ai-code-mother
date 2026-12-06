@@ -10,7 +10,6 @@ import com.xmz.byuaicodemother.constant.UserConstant;
 import com.xmz.byuaicodemother.exception.BusinessException;
 import com.xmz.byuaicodemother.exception.ErrorCode;
 import com.xmz.byuaicodemother.manager.CosManager;
-import com.xmz.byuaicodemother.model.dto.user.UserAddRequest;
 import com.xmz.byuaicodemother.model.dto.user.UserLoginRequest;
 import com.xmz.byuaicodemother.model.dto.user.UserQueryRequest;
 import com.xmz.byuaicodemother.model.dto.user.UserRegisterRequest;
@@ -51,7 +50,7 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User>  implements U
     /**
      * 用户注册
      * @param userRegisterRequest
-     * @return
+      * @return 用户ID
      */
     @Override
     public long userRegister(UserRegisterRequest userRegisterRequest) {
